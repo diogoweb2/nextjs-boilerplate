@@ -1,14 +1,14 @@
 import type { NextRequest } from 'next/server'
 import { desc, eq, ilike, or, sql, and } from 'drizzle-orm'
 import { db } from '@/db'
-import { categories, goals, merchants, projects, transactions } from '@/db/schema'
+import { categories, goals, merchants, paymentPlans, projects, transactions } from '@/db/schema'
 import { isDemoSession } from '@/app/lib/demo'
 import type { SearchResult } from '@/app/lib/search-index'
 
 /**
  * Global-search data endpoint. Feature results are matched client-side from
  * FEATURE_INDEX; this route answers the database half — merchants, categories,
- * projects, goals and transactions — for the autocomplete dropdown
+ * projects, goals, payment plans and transactions — for the autocomplete dropdown
  * (app/components/GlobalSearch.tsx). Session-cookie authed via proxy.ts.
  *
  * A numeric-looking query ("84", "84.99", "$1,100") also matches transactions
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const asAmount = Number(q.replace(/[$,\s]/g, ''))
   const amountQuery = Number.isFinite(asAmount) && asAmount !== 0 ? Math.abs(asAmount) : null
 
-  const [merchantRows, categoryRows, projectRows, goalRows, txnRows] = await Promise.all([
+  const [merchantRows, categoryRows, projectRows, goalRows, planRows, txnRows] = await Promise.all([
     db
       .select({ id: merchants.id, name: merchants.name, categoryName: categories.name })
       .from(merchants)
@@ -56,6 +56,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       .from(goals)
       .where(and(ilike(goals.name, pattern), eq(goals.archived, false)))
       .orderBy(goals.name)
+      .limit(4),
+    db
+      .select({ id: paymentPlans.id, name: paymentPlans.name, emoji: paymentPlans.emoji })
+      .from(paymentPlans)
+      .where(ilike(paymentPlans.name, pattern))
+      .orderBy(paymentPlans.name)
       .limit(4),
     db
       .select({
@@ -105,6 +111,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       label: `${g.emoji} ${g.name}`,
       sublabel: 'Goal',
       href: '/accounts',
+    })),
+    ...planRows.map((p) => ({
+      tag: 'plan' as const,
+      label: `${p.emoji} ${p.name}`,
+      sublabel: 'Payment plan',
+      href: `/plans/${p.id}`,
     })),
     ...txnRows.map((t) => ({
       tag: 'transaction' as const,

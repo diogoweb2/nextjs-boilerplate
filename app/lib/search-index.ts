@@ -21,6 +21,7 @@ export type SearchTag =
   | 'category'
   | 'project'
   | 'goal'
+  | 'plan'
 
 export type SearchResult = {
   tag: SearchTag
@@ -53,7 +54,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   { label: 'Overview', page: 'Overview', href: '/', keywords: ['dashboard', 'home'] },
   { label: 'Where am I this month?', page: 'Overview', href: '/#where-am-i-this-month', keywords: ['pace', 'burndown', 'gauge', 'speedometer', 'runway', 'safe to spend', 'per day', 'allowance', 'discretionary'] },
   { label: 'How did the month go?', page: 'Overview', href: '/#how-did-the-month-go', keywords: ['recap', 'last month', 'previous month', 'past month', 'surplus', 'deficit', 'year target', 'month review'] },
-  { label: 'Net trajectory (Year)', page: 'Overview', href: '/#net-trajectory-year', keywords: ['cumulative', 'target', 'december'] },
+  { label: 'Net trajectory (Year)', page: 'Overview', href: '/#net-trajectory-year', keywords: ['cumulative', 'target', 'december', 'payment plans left', 'outstanding plans'] },
   { label: 'Available to give a job', page: 'Overview', href: '/#available-to-give-a-job', keywords: ['surplus', 'allocate', 'spare', 'net zero', 'goal', 'every dollar a job'] },
   { label: 'Bills calendar', page: 'Overview', href: '/#bills-calendar', keywords: ['recurring', 'due', 'payments', 'subscriptions', 'mortgage', 'payday', 'month grid'] },
   { label: 'Goals summary', page: 'Overview', href: '/#goals', keywords: ['savings'] },
@@ -78,6 +79,18 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   { label: 'Activity', page: 'Activity', href: '/transactions', keywords: ['transactions', 'search', 'list', 'history'] },
   { label: 'Planned splits', page: 'Activity › Planned', href: '/transactions/planned', keywords: ['future custom import', 'gift card', 'split ahead', 'pre split', 'rule', 'upcoming purchase'] },
   { label: 'Plan a split', page: 'Activity › Planned', href: '/transactions/planned#plan-a-split', keywords: ['add rule', 'future import', 'gift card', 'split before import', 'pay from goal'] },
+  { label: 'Move to payment plan', page: 'Activity › Select', href: '/transactions', keywords: ['payment plan', 'spread', 'instalments', 'installments', 'split over months', 'pay later', 'big purchase', 'select'] },
+
+  // ── Payment plans ───────────────────────────────────────────────────────
+  { label: 'Payment plans', page: 'Payment plans', href: '/plans', keywords: ['spread', 'instalments', 'installments', 'monthly payments', 'big purchase', 'trip', 'pay over time', 'outstanding', 'left to count', 'finance', 'parcelas'] },
+  { label: 'Active plans', page: 'Payment plans', href: '/plans#active-plans', keywords: ['progress', 'monthly', 'months left', 'end date', 'remaining'] },
+  { label: 'Finished plans', page: 'Payment plans', href: '/plans#finished-plans', keywords: ['paid off', 'done', 'complete', 'history'] },
+  { label: 'Plan schedule', page: 'Payment plans › Plan', href: '/plans', keywords: ['month by month', 'paid', 'upcoming', 'timeline', 'schedule'] },
+  { label: 'Plan charges', page: 'Payment plans › Plan', href: '/plans', keywords: ['add charge', 'remove charge', 'hotel', 'flight', 'refund'] },
+  { label: 'Pay off early', page: 'Payment plans › Plan', href: '/plans', keywords: ['lump sum', 'pay it all', 'extra payment', 'early'] },
+  { label: 'Pause a plan', page: 'Payment plans › Plan', href: '/plans', keywords: ['pause', 'resume', 'skip a month'] },
+  { label: 'Linked project', page: 'Payment plans › Plan', href: '/plans', keywords: ['project', 'auto add', 'link', 'trip project'] },
+  { label: 'Plan history', page: 'Payment plans › Plan', href: '/plans', keywords: ['changes', 'notices', 'payment went from', 'log'] },
 
   // ── Accounts ────────────────────────────────────────────────────────────
   { label: 'Goals', page: 'Accounts › Goals', href: '/accounts', keywords: ['savings', 'mortgage', 'kitchen', 'invest', 'contribute'] },

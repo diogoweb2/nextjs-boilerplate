@@ -6,7 +6,7 @@ import { db } from '@/db'
 import { cashflowConfig, categories } from '@/db/schema'
 import { requireAuth } from '@/app/lib/auth-guard'
 import { isDemoSession } from '@/app/lib/demo'
-import { loadAllFlows } from '@/app/lib/analytics'
+import { loadRawFlows } from '@/app/lib/analytics'
 import { FIXED_CATEGORIES } from '@/app/lib/budget'
 import { loadProjectionRules } from '@/app/actions/projection'
 import { loadEmergencyFund, loadOutstandingByCard } from '@/app/actions/emergency'
@@ -113,7 +113,8 @@ export async function loadCashflowPlan(): Promise<CashflowPlan> {
     return demoCashflowPlan()
   }
   const [all, catRows, rules, fund, outstandingByCard, config] = await Promise.all([
-    loadAllFlows(),
+    // Real cash movement (raw rows): a payment plan only moves budget timing.
+    loadRawFlows(),
     db.select().from(categories),
     loadProjectionRules(),
     loadEmergencyFund(),

@@ -1,9 +1,11 @@
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { transactions, merchants, categories, budgetSettings } from '@/db/schema'
-import { anchorMonth, dataAnchorMonth, setManualCloseFloor } from '@/app/lib/anchor'
+import { anchorMonth, dataAnchorMonth, setManualCloseFloor, torontoTodayIso } from '@/app/lib/anchor'
 import { formatMonth } from '@/app/lib/format'
 import { isDemoSession } from '@/app/lib/demo'
+import { applyPaymentPlans, type PlanLedger } from '@/app/lib/payment-plans'
+import { loadPlanLedger } from '@/app/lib/payment-plans-store'
 
 /** The four real import sources plus 'manual' for app-generated synthetic rows
  *  (goal funding/withdrawals) that belong to no bank or card account. */
@@ -34,16 +36,55 @@ export type EnrichedTxn = {
    *  row, but are dated by owner action rather than by an imported statement, so
    *  they must never advance the "current month" anchor. */
   synthetic?: boolean
+  /** A real charge moved into a payment plan (BUSINESS_RULES.md §29). `amount`
+   *  above is what still counts in this month (usually $0 — the goal-covered part
+   *  when a goal paid some of it); `moved` is the share the plan spreads. */
+  planned?: { planId: number; planName: string; moved: number }
+  /** A payment-plan instalment — a VIRTUAL row (negative id, never stored) that
+   *  carries one month's plan payment as an expense in the plan's category.
+   *  Always `synthetic`; consumers that look at real purchases skip it. */
+  plan?: { id: number; name: string; kind: 'scheduled' | 'extra' | 'credit'; month: string }
 }
 
 const NO_CATEGORY = { name: 'Uncategorized', color: '#94a3b8' }
 
 /**
- * Load every non-payment transaction (all flows), joined with its merchant and
- * effective category. Card payments are always excluded. The dataset is small
- * (hundreds of rows/year) so we aggregate in JS for flexibility.
+ * Every non-payment transaction (all flows) with payment plans applied
+ * (BUSINESS_RULES.md §29): planned charges stop counting in their original month
+ * and each plan month carries its instalment. This is the budget view every
+ * analytics page reads — net, trajectory, burndown, recap, tiles, Income, Sankey.
+ * The few consumers that model REAL money movement on a card or bank (card
+ * rewards, the bills calendar, the cash-flow schedule) use `loadRawFlows`.
  */
 export async function loadAllFlows(): Promise<EnrichedTxn[]> {
+  return (await loadFlowViews()).flows
+}
+
+/** Both views from one read: `flows` (plans applied) and `raw` (as imported). */
+export async function loadFlowViews(): Promise<{ flows: EnrichedTxn[]; raw: EnrichedTxn[] }> {
+  const demo = await isDemoSession()
+  const [raw, ledger] = await Promise.all([
+    loadRawFlows(),
+    demo ? import('@/app/lib/demo-data').then((d) => d.demoPlanLedger()) : loadPlanLedger(),
+  ])
+  return { flows: withPaymentPlans(raw, ledger), raw }
+}
+
+/** Apply a plan ledger to raw flow rows (instalments emitted through the anchor month). */
+export function withPaymentPlans(raw: EnrichedTxn[], ledger: PlanLedger): EnrichedTxn[] {
+  return applyPaymentPlans(raw, ledger, {
+    curMonth: torontoTodayIso().slice(0, 7),
+    throughMonth: anchorMonth(raw),
+  })
+}
+
+/**
+ * Load every non-payment transaction (all flows), joined with its merchant and
+ * effective category — exactly as imported, no payment plans applied. Card
+ * payments are always excluded. The dataset is small (hundreds of rows/year) so
+ * we aggregate in JS for flexibility.
+ */
+export async function loadRawFlows(): Promise<EnrichedTxn[]> {
   if (await isDemoSession()) {
     const { demoAllFlows } = await import('@/app/lib/demo-data')
     setManualCloseFloor(null)
@@ -239,6 +280,8 @@ const BIGGEST_PURCHASE_EXCLUDE_CATEGORIES = new Set(['Home', 'Dental'])
 const BIGGEST_PURCHASE_EXCLUDE_MERCHANTS = ['scholars']
 
 export function isExcludedFromBiggest(t: EnrichedTxn): boolean {
+  // A payment-plan instalment is a slice of an earlier purchase, not a purchase.
+  if (t.plan) return true
   if (BIGGEST_PURCHASE_EXCLUDE_CATEGORIES.has(t.categoryName)) return true
   const name = t.merchantName.toLowerCase()
   return BIGGEST_PURCHASE_EXCLUDE_MERCHANTS.some((m) => name.includes(m))
@@ -328,12 +371,18 @@ export function buildOverview(
   const gross = sum(purchases.map((t) => t.amount))
   const refunds = sum(cur.filter((t) => t.amount < 0).map((t) => t.amount))
   const net = gross + refunds
-  const count = purchases.length
-  const avg = count ? gross / count : 0
+  // Payment-plan instalments (§29) count toward spend and their category, but
+  // they aren't purchases: keep them out of the count/average, merchants,
+  // biggest purchases and the weekday mix.
+  const realPurchases = purchases.filter((t) => !t.plan)
+  const realGross = sum(realPurchases.map((t) => t.amount))
+  const count = realPurchases.length
+  const avg = count ? realGross / count : 0
   const prevPurchases = prev.filter((t) => t.amount > 0)
   const prevGross = sum(prevPurchases.map((t) => t.amount))
-  const prevCount = prevPurchases.length
-  const prevAvg = prevCount ? prevGross / prevCount : 0
+  const prevReal = prevPurchases.filter((t) => !t.plan)
+  const prevCount = prevReal.length
+  const prevAvg = prevCount ? sum(prevReal.map((t) => t.amount)) / prevCount : 0
 
   // Per-category quick tiles: top 7 by current spend + always Uncategorized if non-zero.
   const prevCatMap = new Map<string, number>()
@@ -378,7 +427,7 @@ export function buildOverview(
 
   // Merchant breakdown.
   const merchTotals = new Map<number, { name: string; amount: number; count: number }>()
-  for (const t of purchases) {
+  for (const t of realPurchases) {
     const e = merchTotals.get(t.merchantId) ?? { name: t.merchantName, amount: 0, count: 0 }
     e.amount += t.amount
     e.count++
@@ -391,13 +440,13 @@ export function buildOverview(
 
   const top3 = merchSorted.slice(0, 3)
   const concentration = {
-    topShare: gross ? sum(top3.map((m) => m.amount)) / gross : 0,
+    topShare: realGross ? sum(top3.map((m) => m.amount)) / realGross : 0,
     names: top3.map((m) => m.name),
   }
 
   // "Biggest purchase(s)" exclude fixed Home bills (mortgage, property tax, …)
   // and named recurring bills like Scholars.
-  const topTransactions = purchases
+  const topTransactions = realPurchases
     .filter((t) => !isExcludedFromBiggest(t))
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 8)
@@ -420,13 +469,13 @@ export function buildOverview(
 
   // Weekday distribution.
   const weekdayTotals = Array.from({ length: WEEKDAY_COUNT }, (_, i) => ({ weekday: i, amount: 0 }))
-  for (const t of purchases) weekdayTotals[weekdayOf(t.txnDate)].amount += t.amount
+  for (const t of realPurchases) weekdayTotals[weekdayOf(t.txnDate)].amount += t.amount
   const weekendAmount = weekdayTotals[0].amount + weekdayTotals[6].amount
-  const weekendShare = gross ? weekendAmount / gross : 0
+  const weekendShare = realGross ? weekendAmount / realGross : 0
 
   // Recurring (subscriptions) in the period.
   const recurringMap = new Map<string, { amount: number; count: number }>()
-  for (const t of purchases.filter((t) => t.isRecurring)) {
+  for (const t of realPurchases.filter((t) => t.isRecurring)) {
     const e = recurringMap.get(t.merchantName) ?? { amount: 0, count: 0 }
     e.amount += t.amount
     e.count++

@@ -28,6 +28,8 @@ import type { MortgageProjection } from '@/app/lib/mortgage'
 import type { SeriesPoint } from '@/app/lib/goals'
 import type { ReportSeries } from '@/db/schema'
 import { CATEGORY_SEED } from '@/app/lib/seed-data'
+import { computeSchedule, type PlanLedger, type PlanTerms } from '@/app/lib/payment-plans'
+import type { PlanDetail, PlanSummary, PlanPickerItem } from '@/app/actions/payment-plans'
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG (so the demo is stable across reloads)
@@ -1161,4 +1163,140 @@ export function demoRetirementData(): RetirementData {
     names: { self: 'Me', partner: 'Partner', kid1: 'your son', kid2: 'your other kid' },
     rulesLastVerified: '2026-07',
   }
+}
+
+// --- Payment plans (the /plans page, §29) ----------------------------------
+// One synthetic plan so the feature renders for visitors: the big British
+// Airways booking spread over six months. The SAME ledger feeds demoAllFlows'
+// plan view (loadFlowViews), so the demo dashboard reflects it like real data.
+const DEMO_PLAN_ID = 9101
+const DEMO_PLAN_TERMS: PlanTerms = {
+  mode: 'end',
+  monthlyAmount: null,
+  endMonth: '2026-02',
+  startMonth: '2025-09',
+  pausedAfter: null,
+}
+
+function demoPlanTxn() {
+  return DEMO_RAW_TXNS.find((t) => t.merchantId === merchant('British Airways').id && t.amount > 0) ?? null
+}
+
+export function demoPlanLedger(): PlanLedger {
+  const t = demoPlanTxn()
+  if (!t) return { plans: [], items: [] }
+  const travel = DEMO_CATEGORIES.find((c) => c.name === 'Travel')!
+  return {
+    plans: [
+      {
+        id: DEMO_PLAN_ID,
+        name: 'Italy 2025 flights',
+        categoryId: travel.id,
+        categoryName: travel.name,
+        categoryColor: travel.color,
+        categoryKind: 'expense',
+        terms: DEMO_PLAN_TERMS,
+        principal: t.amount,
+        entries: [],
+        itemCount: 1,
+      },
+    ],
+    items: [{ planId: DEMO_PLAN_ID, transactionId: t.id, movedAmount: t.amount }],
+  }
+}
+
+function demoPlanSummary(curMonth: string): PlanSummary | null {
+  const t = demoPlanTxn()
+  if (!t) return null
+  const travel = DEMO_CATEGORIES.find((c) => c.name === 'Travel')!
+  const s = computeSchedule(t.amount, DEMO_PLAN_TERMS, [], curMonth, { hasItems: true })
+  return {
+    id: DEMO_PLAN_ID,
+    name: 'Italy 2025 flights',
+    emoji: '✈️',
+    categoryId: travel.id,
+    categoryName: travel.name,
+    categoryColor: travel.color,
+    mode: 'end',
+    monthlyAmountSetting: null,
+    endMonthSetting: DEMO_PLAN_TERMS.endMonth,
+    startMonth: DEMO_PLAN_TERMS.startMonth,
+    pausedAfter: null,
+    suggestionNote: null,
+    note: 'Flights for the September trip, spread over the six months after it.',
+    projectId: 9001,
+    projectName: 'Italy 2025',
+    itemCount: 1,
+    principal: s.principal,
+    chargesTotal: t.amount,
+    coveredByGoals: 0,
+    paidToDate: s.paidToDate,
+    remaining: s.remaining,
+    regularPayment: s.regularPayment,
+    nextPayment: s.nextPayment,
+    endMonth: s.endMonth,
+    monthsLeft: s.monthsLeft,
+    thisMonth: s.months.find((m) => m.month === curMonth)?.total ?? 0,
+    state: s.state,
+    strip: s.months.map((m) => ({ month: m.month, total: m.total })),
+    updatedAt: '2025-08-12T12:00:00.000Z',
+  }
+}
+
+/** The demo is frozen in June 2026 (its anchor), so plan dates read from there. */
+const DEMO_PLAN_NOW = ANCHOR_YM
+
+export function demoPaymentPlans(): { plans: PlanSummary[]; curMonth: string } {
+  const p = demoPlanSummary(DEMO_PLAN_NOW)
+  return { plans: p ? [p] : [], curMonth: DEMO_PLAN_NOW }
+}
+
+export function demoPaymentPlanDetail(id: number): PlanDetail | null {
+  const p = demoPlanSummary(DEMO_PLAN_NOW)
+  const t = demoPlanTxn()
+  if (!p || !t || id !== DEMO_PLAN_ID) return null
+  const travel = DEMO_CATEGORIES.find((c) => c.name === 'Travel')!
+  return {
+    ...p,
+    curMonth: DEMO_PLAN_NOW,
+    terms: DEMO_PLAN_TERMS,
+    entries: [],
+    schedule: computeSchedule(t.amount, DEMO_PLAN_TERMS, [], DEMO_PLAN_NOW, { hasItems: true }).months,
+    items: [
+      {
+        itemId: 1,
+        transactionId: t.id,
+        txnDate: t.txnDate,
+        merchantName: 'British Airways',
+        rawDescription: t.rawDescription,
+        amount: t.amount,
+        movedAmount: t.amount,
+        goalPaid: 0,
+        categoryName: travel.name,
+        categoryColor: travel.color,
+        source: t.source,
+        person: 'Me',
+        addedVia: 'manual',
+      },
+    ],
+    events: [
+      {
+        id: 1,
+        kind: 'created',
+        message: `Created with 1 charge ($2,480) — $2,480 spread as $413.33/mo from Sep 2025 to Feb 2026 (6 months).`,
+        automatic: false,
+        notify: false,
+        seen: true,
+        createdAt: '2025-08-12T12:00:00.000Z',
+      },
+    ],
+    coverage: [],
+    refundSuggestions: [],
+    projectOptions: [{ id: 9001, name: 'Italy 2025', emoji: '🇮🇹', memberCount: 9 }],
+  }
+}
+
+export function demoPlanMemberships(): Record<number, PlanPickerItem> {
+  const t = demoPlanTxn()
+  return t ? { [t.id]: { id: DEMO_PLAN_ID, name: 'Italy 2025 flights', emoji: '✈️' } } : {}
 }

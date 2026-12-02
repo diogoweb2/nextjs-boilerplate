@@ -7,9 +7,11 @@ import { db } from '@/db'
 import { transactions, merchants, categories, merchantAmountRules, transferReviews } from '@/db/schema'
 import { requireAuth } from '@/app/lib/auth-guard'
 import { AMBIGUOUS_MERCHANTS } from '@/app/lib/ambiguous-merchants'
+import { inheritSplitMembership, reconcilePlanItems, runPaymentPlanSweep } from '@/app/lib/payment-plans-store'
 
 function revalidateAll() {
   revalidatePath('/')
+  revalidatePath('/plans')
   revalidatePath('/trends')
   revalidatePath('/transactions')
   revalidatePath('/income')
@@ -75,6 +77,8 @@ export async function setTxnFlow(id: number, flow: 'expense' | 'income' | 'trans
   } else {
     await db.update(transactions).set({ flow }).where(eq(transactions.id, id))
   }
+  // A planned charge that is no longer an expense leaves its plan (with a notice).
+  await reconcilePlanItems({ txnIds: [id] })
   revalidateAll()
 }
 
@@ -200,6 +204,10 @@ export async function splitTransaction(
     .set({ amount: (sign * remainder).toFixed(2) })
     .where(eq(transactions.id, parent.id))
 
+  // A split recategorizes, it doesn't move timing: parts of a planned charge
+  // join the same payment plan, so the plan's payments stay exactly the same.
+  await inheritSplitMembership(parent.id)
+
   revalidateAll()
 }
 
@@ -310,6 +318,9 @@ export async function unsplitTransaction(parentId: number): Promise<void> {
     .update(transactions)
     .set({ amount: restored.toFixed(2) })
     .where(eq(transactions.id, parentId))
+
+  // Planned parts fold back into the planned parent (net-zero for the plan).
+  await runPaymentPlanSweep()
 
   revalidateAll()
 }

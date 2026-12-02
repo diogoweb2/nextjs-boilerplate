@@ -23,6 +23,7 @@ import { runAutoFillForAllProjects } from '@/app/actions/projects'
 import { maybeTriggerDigest } from '@/app/lib/digest'
 import { AMBIGUOUS_MERCHANTS, pinAmbiguousMerchantsToOther } from '@/app/lib/ambiguous-merchants'
 import { applyPlannedSplits } from '@/app/lib/planned-splits'
+import { runPaymentPlanSweep } from '@/app/lib/payment-plans-store'
 import { isExtraMortgagePayment } from '@/app/lib/mortgage'
 
 export type ImportResult =
@@ -573,6 +574,9 @@ export async function deleteBatch(batchId: number): Promise<void> {
   await requireAuth()
   await db.delete(transactions).where(eq(transactions.batchId, batchId))
   await db.delete(importBatches).where(eq(importBatches.id, batchId))
+  // Planned charges from this batch are gone: their plans shrink, with a notice.
+  await runPaymentPlanSweep()
+  revalidatePath('/plans')
   revalidatePath('/')
   revalidatePath('/trends')
   revalidatePath('/income')

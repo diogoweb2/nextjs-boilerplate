@@ -339,7 +339,9 @@ as a per-row badge plus a person filter.
 - The **anchor** is the latest transaction month present in the data — **imported rows only**.
   Synthetic goal-ledger transactions (`external_id` starting `goal:` — contribution expenses
   and goal-spend income offsets, §10b) are dated by owner action, not by a statement, so they
-  never advance the anchor (nor the anchor month's "as of" day). Otherwise a goal action on
+  never advance the anchor (nor the anchor month's "as of" day). Payment-plan instalments (§29)
+  are synthetic too; a charge moved into a plan keeps its (now $0) row, so planning the newest
+  charge can't pull the anchor back either. Otherwise a goal action on
   e.g. July 2 would flip the app into July before any July statement is imported, marking June
   complete and inflating the monthly cap.
 - **Manual month close** (`app/lib/anchor.ts`). On **days 1–3** of a month (Toronto time),
@@ -370,7 +372,9 @@ Payments are always excluded. Aggregations are computed in JS over the loaded ro
 - **Gross spend** = Σ positive amounts. **Refunds** = Σ negative (non-payment). **Net** = gross+refunds.
   `netOverRange` (the shared `ytdNet` definition) uses the same **net**, so Overview and the
   dashboard trajectory can no longer disagree by the size of a refund.
-- **Count / Avg** are over purchases (amount > 0).
+- **Count / Avg** are over purchases (amount > 0). Payment-plan instalments (§29) count toward
+  gross/net and their category tile but are **not purchases**: they're left out of count, average,
+  merchants, biggest purchases, the weekday mix and merchant concentration.
 - **Category credits** (`categoryCredits`): income filed under an **expense-kind** category — a
   reimbursement (e.g. dental insurance under Dental) or a **goal-spend "applied to" a category**
   (Goals page → Spend → choose a category, e.g. pulling from a kitchen-reno goal into Home to
@@ -463,6 +467,9 @@ goal override, unique on `category_id`).
 - **Monthly cap `B`** = `I + (completedBaseline − targetNet) / R`. Using the *completed* baseline
   (not ytdNet) means the current month gets a fresh, non-double-counted budget. Exposed as
   `monthlyCap`.
+- **Payment plans (§29)**: an instalment is a fixed commitment — it's a `plan` line in `F`, and it
+  rides on its category's goal as a locked floor (`planned`; saved goals exclude it). Averages and
+  suggestion bases leave instalments out.
 - **Unavoidable total `F`** = `monthlyUnavoidable(anchor).total` (§8c) — the **anchor month's**
   fixed categories + projected bills + subscriptions, projected from history (actual once posted).
   This replaced the old "Σ averages of the fixed categories", so `F` is now month-specific and
@@ -593,7 +600,9 @@ server actions `app/actions/projection.ts`. Run after adding the table: `npm run
   real spend in `ym`, that sum is used; else, if **due** that month (per cadence vs the merchant's
   historical occurrences) the amount is projected; else `0`.
 - `monthlyUnavoidable(all, rules, ym, FIXED_CATEGORIES)`: the month's unavoidable spend = fixed
-  categories (actual-or-average) + each **confirmed rule**. Subscriptions are **not** auto-included
+  categories (actual-or-average) + each **confirmed rule** + each **payment plan's instalment**
+  for the month (`kind: 'plan'`, §29; skipped by the fixed-category sum so it's never counted
+  twice). Subscriptions are **not** auto-included
   — per the owner's "auto-detect + manual confirm" choice they're surfaced as suggestions and added
   as rules. Drives `F` on the budget page and the dashboard widget's budget.
 
@@ -1402,6 +1411,8 @@ many-to-many join, unique on `(project, transaction)`, cascade on either delete)
 + actions are in `app/actions/projects.ts`; pages `app/projects/page.tsx` (grid of cards) and
 `app/projects/[id]/page.tsx` (detail); UI `ProjectsManager.tsx` + `ProjectDetail.tsx`.
 
+- **Linked payment plan (§29).** A payment plan can link a project: every transaction added to
+  the project later joins the plan automatically (with a notice). The project page shows the link.
 - **Pure overlay (no AI).** Membership never recategorizes a transaction or changes its `flow`,
   so spend analytics, Budget, Income and the runway are **untouched**. A transaction can belong
   to more than one project. Removing it from a project never alters the transaction. All
@@ -2766,7 +2777,8 @@ redeploying. Claude then has to reconnect and the password is asked again.
 
 ### Tools (`app/lib/mcp/tools.ts`), same semantics as §1/§4/§6
 - `get_budget_context`: today, sources, data freshness per source, last sync runs, live balances,
-  cardholder names (from env, §4b), categories.
+  cardholder names (from env, §4b), categories, and **payment plans** (§29: spread, counted, left,
+  monthly, months, transaction ids — every other tool reports transactions as posted).
 - `search_transactions`: row search (date range, text over description/merchant/**note**, merchant,
   categories, sources, flows, absolute-amount range, direction, cardholder, exclude special).
   Includes card payments and every flow by default, so "did I pay X" questions work.
@@ -2784,3 +2796,204 @@ redeploying. Claude then has to reconnect and the password is asked again.
 ### Setup
 claude.ai → Settings → Connectors → **Add custom connector** → URL `https://<deployment>/api/mcp`
 → Connect → enter the master password. No new env vars are required (`MCP_TOKEN_VERSION` is optional).
+
+## 29. Payment plans (`/plans`)
+
+A big purchase that belongs to later months — a trip next year, a new appliance — is paid in
+full the day it posts, which makes *that* month (and that year's net-zero target) look terrible
+even though the cost belongs to the future. A **payment plan** moves those charges out of the
+month they were paid and counts them back as spending, in parts, over the months the owner
+chooses. The card is still paid as normal: a plan changes **budget timing only**, never a
+balance, a bill or a card statement.
+
+Engine (pure, unit-tested): `app/lib/payment-plans.ts` + `payment-plans.test.ts` (`npm test`).
+DB layer (auth-free, also run by the sync ingest): `app/lib/payment-plans-store.ts`. Actions and
+loaders: `app/actions/payment-plans.ts`. UI: `PaymentPlanDialog.tsx` (Activity → Select → 💳 Move
+to payment plan), `PaymentPlansView.tsx` (`/plans`), `PaymentPlanDetail.tsx` (`/plans/[id]`),
+`PlanNoticesBanner.tsx`, `PlansOutstandingStrip.tsx`, shared bits in `PaymentPlanBits.tsx`.
+
+### Tables (`db/schema.ts`)
+- **`payment_plans`** — name, emoji, `category_id` (what every instalment counts as; defaults to
+  the charges' dominant category), `mode` (`amount` = fixed `monthly_amount`, end computed;
+  `end` = fixed `end_month`, amount computed), `start_month`, `paused_after`, `suggestion_note`
+  (the one-line why when the amount came from the app's suggestion), `project_id` (linked
+  project), note.
+- **`payment_plan_items`** — the charges (and refunds) in a plan. `moved_amount` = the share the
+  plan spreads, snapshotted (see *Drift*). `transaction_id` is **unique** (a transaction can be
+  in **one** plan at most) and `ON DELETE SET NULL`, so an undone import leaves the snapshot for
+  the reconcile to remove *with a notice* instead of silently shrinking the plan. `added_via` ∈
+  manual / project / refund / split; `label` keeps the merchant name for notices.
+- **`payment_plan_entries`** — what the plan has already counted: `scheduled` (a month frozen
+  before a change), `extra` (a lump sum paid early), `credit` (overpayment handed back,
+  negative). Unique per (plan, month, kind); writes are idempotent.
+- **`payment_plan_events`** — the plan's history, one plain sentence per change. `automatic`
+  marks changes the app made by itself; with `notify` they also surface on the dashboard and
+  `/plans` until `seen_at` is set (DB-backed, every device).
+- **`payment_plan_dismissals`** — "not part of this plan": charges the owner removed, refunds
+  rejected, a linked project's existing members the owner chose not to bring in. The linked
+  project sync and the refund matcher never put these back; adding one by hand clears it.
+
+**Payments are never stored as transactions.** Every instalment is derived from the terms +
+entries, so nothing can be duplicated by a re-sync, and deleting a plan leaves no residue.
+
+### The accounting rule
+For a planned transaction with amount `a` and goal money `g` already covering it (§10b "Pay with
+goal"): **`moved = max(0, a − g)`** for a charge, **`moved = a`** (negative) for a refund. Then:
+
+1. **The original month stops counting it.** In `loadAllFlows` (`applyPaymentPlans`) the row
+   keeps its date but its amount becomes `a − moved` — usually **$0**, or exactly the
+   goal-covered part, which stays netted by its Goal Spend income in the same month. The row is
+   kept (not dropped) so the month still "has" the transaction: the anchor (§5), the as-of day
+   and availableMonths can never move backwards because a charge was planned.
+2. **Each active month carries its instalment.** A virtual `expense` row per plan month and
+   entry kind, dated the **1st**, in the plan's category, merchant "Payment plan · <name>",
+   negative id, `synthetic: true` (never moves the anchor) and tagged `plan`. Emitted only up to
+   the **analytics anchor month**; later months exist only in the plan's schedule.
+3. **Nothing disappears.** `Σ instalments = Σ moved = principal`, so total spend over the plan's
+   life is unchanged — only *when* it counts moves (asserted in the tests).
+4. **The net never hides it.** Money moved into a plan is already spent, so the **Net trajectory
+   (Year)** card ends with "💳 Payment plans: $X left" (= Σ remaining across plans), and `/plans`
+   leads with "Still to count".
+
+Because `loadAllFlows` is the one loader every budget view reads, the rule reaches the net
+trajectory, month burndown ("Where am I this month?"), month recap, category tiles, Budget,
+Income, Cash-flow Sankey, 50/30/20, runway burn, Net-Zero goal, surplus prompt, Goals hero,
+monthly/yearly recaps, custom reports and the push digest with no per-page code. Consumers that
+model **real money movement** read `loadRawFlows` (rows as imported) instead: card rewards
+(Amex Cobalt / Rogers / Fido / two-cards, §24–§27), the bills calendar and reminders (§19), the
+cash-flow "safe to move" schedule (§14), the subscriptions page and renewal warnings (§18). The
+dashboard gets both views from one read (`loadFlowViews`).
+
+### Unavoidable, not discretionary (the decision)
+An instalment is a **known, fixed commitment made months ago**, so it is treated like a fixed
+bill everywhere "discretionary vs unavoidable" matters:
+- **F** (`monthlyUnavoidable`) gets one `plan` line per plan for the month (linked on Budget /
+  Settings); the fixed-category line skips instalments so a Home-category plan can't double F.
+- The **burndown/pace and month recap** exclude instalments from discretionary spend (they are
+  `synthetic`, like goal-funding rows) — so the discretionary pool `X = B − F` shrinks by the
+  instalment while the burn line doesn't count it twice.
+- **Budget cap B** is unchanged in form: `B = I + (completedBaseline − target)/R`. Planned
+  charges simply leave `completedBaseline`'s months and instalments enter the months they're due
+  — exactly like any other expense. (In December this is the whole point: moving a $761 November
+  charge into a plan raised December's cap by $761 and F by the $200 December instalment.)
+- **Category goals**: each category gets this month's instalments as `planned` — a **locked
+  floor** added on top of the owner's own goal (`goal = (saved ?? suggestion) + planned`; the
+  slider can't go below it). Saved goals store the goal **without** the instalments, so the floor
+  vanishes by itself when the plan ends. Averages and suggestion bases (`avg2`, `avgYear`,
+  `avg12`, the seasonal proposal) leave instalments out; `suggestGoals` takes them off the top
+  like a fixed bill. `currentMonthActual` includes them, so the dashboard tile, the Budget bar and
+  the plan all agree (a $0 Travel goal + a $500 Travel instalment shows $500 / $500, not red).
+- **Pace alerts** (§B5) extrapolate only the non-instalment part:
+  `projected = planned + (actual − planned) / asOfDay × days`.
+- **Effort signals** in the monthly / yearly recaps (best & worst category, discretionary spend,
+  top merchants, no-spend days) leave instalments out; the money-in/out and net figures keep them.
+- **Purchase stats** (`buildOverview` count, average, merchants, biggest purchases, weekday mix,
+  concentration) and merchant insights (new merchants, unusual purchases) skip instalments — a
+  slice of an earlier purchase isn't a purchase. Totals and category tiles include them.
+
+### Modes, schedule and rounding (`computeSchedule`)
+All arithmetic is in integer cents. Let `base` = the last frozen month (or the month before
+`start_month`) and `R = principal − Σ entries` the balance not yet counted.
+- **Fixed monthly amount** (`amount`): `n = ⌈R / A⌉` instalments of `A` after `base`; the last is
+  `R − A·(n−1)` (smaller). The end date is computed.
+- **Finish by** (`end`): `N = end − base` months; each instalment `⌊R / N⌋`, the last
+  `R − ⌊R/N⌋·(N−1)` — it **absorbs the leftover cents** and is never smaller or negative. If the
+  end month has already been counted (`N < 1`), the whole balance lands in the next month and the
+  end moves by one.
+- **App suggestion**: stored as an `amount` plan. `free = I − typicalSpend − otherPlans`, where
+  `I` is the budget's own expected income (`expectedIncome`, same as B), `typicalSpend` the
+  **median** monthly spend over the last 6 complete months **with the selected charges left
+  out**, and `otherPlans` the average monthly load of existing plans over the next 12 months. If
+  `free ≥ $50`: half of it, rounded up to $10, capped at 24 months. Otherwise: spread evenly over
+  12 months (at least $50/mo), and the reason says there's no surplus. The one-line reason is
+  shown in the dialog and kept on the plan.
+- Start month defaults to **next month** and can't be a month that's already over.
+- Plans cross years freely; several plans can overlap (the suggestion accounts for the others).
+
+### Recalculation: past months are never rewritten
+Every change to a plan's charges or terms first **freezes** each month from the start through the
+current calendar month (Toronto) at the value it was counted at (`monthsToFreeze`), then applies
+the change; only the months after are recomputed. The current month counts as charged (its
+instalment is dated the 1st), so automatic changes apply **from next month on**.
+- **Charge added** (dialog "Add to existing", plan page search, linked project, split part):
+  `amount` mode → the end date moves; `end` mode → the payment moves. Removing a charge does the
+  opposite. Either way the history gets a sentence, e.g. *"Payment went from $500 to $640 starting
+  Feb 2027 because Hotel X ($1,000) was added."* / *"End date moved from Feb 2027 to Mar 2027
+  because Jack Of Sports ($223.74) was added to project Montreal."* / *"Payments stay at $200;
+  the last one (Mar 2027) went from $161.16 to $61.16."* — never a silent change.
+- **Overpaid** (charges removed after paying, a refund on a finished plan): the difference
+  `Σ entries − principal` is booked as a **credit** in the current month, so total spend stays
+  exact. Removing *every* charge leaves an "empty" plan whose past months keep what they counted
+  and whose credit balances them; delete it to erase it entirely.
+- **Edit terms** (mode / amount / finish month): apply from next month. Exception — a plan that
+  hasn't counted a *past* month yet (`start_month ≥` this month) can be reshaped entirely, this
+  month included, and only such a plan can move its **start month** (never into a month that's
+  over: the dialog/edit form don't offer it and the server rejects it).
+- **Pause**: no instalments after this month until resumed. **Resume**: the skipped months stay
+  frozen at $0 and payments restart next month; an `end` plan's finish month moves by the months
+  skipped, so a pause postpones instead of squeezing the payment.
+- **Pay off early**: a lump sum (`extra`) counts as spending this month and comes off the
+  balance — `amount` plans end sooner, `end` plans get a smaller payment; paying everything
+  completes the plan.
+- **Delete**: the one action allowed to touch past months — every charge goes back to its
+  original month and every instalment disappears, with a confirmation that lists both. Optionally
+  undoes the goal payments the plan itself made (below).
+
+### "Already covered" — the goal ledger, not a parallel mechanism
+The dialog's optional covered amount + source goal books ordinary **Pay with goal** entries
+(§10b): `spendFromGoal` per charge, biggest first, each capped at what the charge still owes and
+what the goal holds — negative contribution + offsetting Goal Spend income **dated on the charge
+and filed under its category** (so that part nets out of its own month's tile too), note
+`Payment plan · <name> — <merchant>`. The plan then spreads only `moved = a − g`. E.g. an $8,000
+trip with $3,000 from "Travel 2027": the goal drops by $3,000, December nets that $3,000 to zero,
+and $5,000 is spread over 2027. The plan page lists the coverage; deleting the plan offers to give
+the plan-made goal payments back (ticked by default).
+
+### Drift: a planned transaction changed underneath the plan
+`moved_amount` is a snapshot, so a plan only changes through a recorded, past-month-safe step.
+`reconcilePlanItems` re-derives each item from its live transaction and folds any difference in
+(freeze first, then a notice): a goal payment added/undone on a planned charge (shares change), a
+charge re-flagged as transfer/income or loaded onto a gift card (it leaves the plan), an undone
+import (the charge is gone). Split bookkeeping is silent: a split part **inherits** its parent's
+plan and the parent's share shrinks by the same amount, so payments don't move
+(`inheritSplitMembership`); unsplitting folds back the same way.
+
+### Linked project
+A plan can link one project (plan page → Linked project). From then on every transaction added
+to the project (Activity "Add to project", the project's search / suggestions / auto-fill, the
+camping sync) joins the plan with an **automatic** notice, recalculating from next month on. A
+charge that joined *because of* the project leaves when it's removed from the project. Linking
+asks whether to move the project's existing charges in now; if not, they're recorded as
+dismissals so only later additions arrive. Unlinking stops auto-adding (charges already in stay).
+The project page shows "💳 Linked to payment plan …".
+
+### Refunds on planned charges
+A refund (negative expense, not in a plan) from a merchant that has a charge in a plan, dated on
+or after it (≤ 365 days), is **attached automatically** when it can only belong to that plan:
+exactly one plan has charges there, the refund fits within them (net of refunds already in), and
+the merchant had no other purchase in between. Otherwise it's offered on the plan page under
+**Possible refunds** (Add to plan / Not related). Either way the refund's month stops counting
+it and the plan's coming payments drop — with a notice.
+
+### When the sweep runs (`runPaymentPlanSweep`)
+Linked projects → refunds → drift, after every import (`runAutoFillForAllProjects`, both the
+upload and the sync API), after project membership changes, after an undone import, and at the
+top of the dashboard and `/plans` pages (catches writes made outside the app, e.g. the camping
+sync). Cheap no-op without plans; never throws. Concurrent sweeps are safe: inserts are
+`ON CONFLICT DO NOTHING`, updates are conditional on the old value, and only the sweep that
+actually applied a change records its notice.
+
+### Activity, search, connector, demo
+- Activity rows in a plan show **"💳 In plan: <name>"** (links to the plan); the summary line
+  adds "$X in payment plans"; the select bar shows the selected total and **💳 Move to payment
+  plan**. Card payments, income, transfers, goal rows and charges already in a plan can't join
+  (the dialog greys them out with the reason).
+- Global search finds `/plans` and its sections (FEATURE_INDEX) and plans by name (`plan` tag).
+- The Claude connector (§28) reports transactions **as posted**; `get_budget_context` lists the
+  plans (spread, counted, left, monthly, months, transaction ids) so answers can reconcile with
+  the dashboard.
+- Demo: one synthetic plan ("Italy 2025 flights") built from the demo British Airways charge,
+  applied to the demo flows through the same engine; writes are blocked by `requireAuth`.
+
+Run after pulling this change: `npm run db:push` (adds `payment_plans`, `payment_plan_items`,
+`payment_plan_entries`, `payment_plan_events`, `payment_plan_dismissals`; no seed change).

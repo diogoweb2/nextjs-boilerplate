@@ -50,6 +50,15 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
       <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
     </>
   ),
+  plans: (
+    <>
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <path d="M2 10h20" />
+      <path d="M6 15h2" />
+      <path d="M11 15h2" />
+      <path d="M16 15h2" />
+    </>
+  ),
   reports: (
     <>
       <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
@@ -110,6 +119,7 @@ const LINKS = [
   { href: '/transactions', label: 'Activity', icon: 'activity' },
   { href: '/transactions/planned', label: 'Planned', icon: 'planned' },
   { href: '/accounts', label: 'Goals', icon: 'accounts' },
+  { href: '/plans', label: 'Payment plans', icon: 'plans' },
   { href: '/reports', label: 'Reports', icon: 'reports' },
   { href: '/report', label: 'Recap', icon: 'recap' },
   { href: '/aparecida', label: 'Aparecida', icon: 'aparecida' },

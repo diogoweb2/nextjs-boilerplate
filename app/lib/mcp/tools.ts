@@ -2,6 +2,8 @@ import { neon } from '@neondatabase/serverless'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { getPersonNames } from '@/app/lib/cardholders'
+import { loadPlanLedger, currentPlanMonth } from '@/app/lib/payment-plans-store'
+import { computeSchedule } from '@/app/lib/payment-plans'
 
 /**
  * Read-only tools exposed to Claude through the MCP connector (BUSINESS_RULES §28).
@@ -31,6 +33,7 @@ Conventions:
 - "Spending" means flow=expense, net of refunds. summarize_spending already applies this.
 - Bank e-transfers out appear as merchant "E-Transfer Out" with no payee name; identify them by amount/date/note.
 - Cardholder (who paid) only exists for credit-card rows.
+- Payment plans: the app can move big charges into a plan and count them later in monthly instalments (budget timing only — the card was charged normally). Transactions and summaries here are AS POSTED; the app's dashboard/budget instead drop planned charges from their month and add each month's instalment. get_budget_context lists the plans so you can reconcile the two.
 Start with get_budget_context to see data freshness, categories and balances; use search_transactions for "did I pay X" questions; summarize_spending for totals/trends; run_readonly_sql only when the other tools cannot answer.`
 
 export { SERVER_INSTRUCTIONS }
@@ -144,14 +147,36 @@ const whereSql = (w: SQL[]) => (w.length ? sql`WHERE ${sql.join(w, sql` AND `)}`
 
 // ---------------------------------------------------------------- tools
 
+/** Active payment plans (§29) in plain numbers, so answers can reconcile with the dashboard. */
+async function paymentPlanContext(): Promise<Json[]> {
+  const ledger = await loadPlanLedger()
+  const cur = currentPlanMonth()
+  return ledger.plans.map((p) => {
+    const s = computeSchedule(p.principal, p.terms, p.entries, cur, { hasItems: p.itemCount > 0 })
+    return {
+      name: p.name,
+      category: p.categoryName,
+      spread_total: s.principal,
+      counted_so_far: s.paidToDate,
+      left_to_count: s.remaining,
+      monthly: s.regularPayment,
+      first_month: p.terms.startMonth,
+      last_month: s.endMonth,
+      state: s.state,
+      transaction_ids: ledger.items.filter((i) => i.planId === p.id).map((i) => i.transactionId),
+    }
+  })
+}
+
 async function getBudgetContext(): Promise<ToolResult> {
   const { selfName, partnerName } = getPersonNames()
-  const [freshness, cats, balances, syncs] = await Promise.all([
+  const [freshness, cats, balances, syncs, plans] = await Promise.all([
     rows(sql`SELECT source, min(txn_date)::text AS first_txn, max(txn_date)::text AS last_txn, count(*)::int AS rows
              FROM transactions GROUP BY source ORDER BY source`),
     rows(sql`SELECT name, kind, bucket FROM categories ORDER BY kind, name`),
     rows(sql`SELECT source, balance::float AS balance, captured_at FROM live_balances ORDER BY source`),
     rows(sql`SELECT source, status, last_run_at, last_success_at FROM sync_runs ORDER BY source`),
+    paymentPlanContext(),
   ])
   return ok({
     today: new Date().toISOString().slice(0, 10),
@@ -168,6 +193,11 @@ async function getBudgetContext(): Promise<ToolResult> {
     live_balances: balances,
     cardholders: { self: selfName, partner: partnerName, note: 'only credit-card rows carry a cardholder' },
     categories: cats,
+    payment_plans: {
+      note:
+        'Charges listed here count in the app as monthly instalments (in the plan category) instead of in the month they were paid. Transaction/summary tools report them as posted.',
+      plans,
+    },
   })
 }
 
@@ -353,7 +383,7 @@ export const TOOLS = [
   {
     name: 'get_budget_context',
     description:
-      'Overview needed before answering: today\'s date, the accounts (sources), how fresh each account\'s data is, latest account balances, cardholder names and the category list.',
+      'Overview needed before answering: today\'s date, the accounts (sources), how fresh each account\'s data is, latest account balances, cardholder names, the category list and any payment plans (charges the app counts later, in monthly instalments).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, title: 'Budget context' },
     run: () => getBudgetContext(),

@@ -35,9 +35,12 @@ export type UnavoidableLine = {
   merchantId: number | null
   label: string
   amount: number
-  kind: 'fixed' | 'projected' | 'subscription'
+  /** 'plan' = a payment-plan instalment (§29) — a known, fixed commitment. */
+  kind: 'fixed' | 'projected' | 'subscription' | 'plan'
   /** true when the figure is the month's real posted spend, not a projection. */
   actual: boolean
+  /** For 'plan' lines: the plan, so the UI can link to it. */
+  planId?: number
 }
 
 export type Unavoidable = { total: number; lines: UnavoidableLine[] }
@@ -216,6 +219,9 @@ function categoryAmountForMonth(all: EnrichedTxn[], cat: string, ym: string): { 
   const byMonth = new Map<string, number>()
   for (const t of all) {
     if (t.flow !== 'expense' || t.amount <= 0 || t.categoryName !== cat) continue
+    // A plan instalment in a fixed category (a Home renovation on a plan) is
+    // its own 'plan' line below — counting it here too would double F.
+    if (t.plan) continue
     byMonth.set(monthKey(t.txnDate), (byMonth.get(monthKey(t.txnDate)) ?? 0) + t.amount)
   }
   const real = byMonth.get(ym)
@@ -250,6 +256,21 @@ export function monthlyUnavoidable(
     if (amount > 0) lines.push({ merchantId: r.merchantId, label: r.label, amount, kind: 'projected', actual })
   }
 
+  // 3. Payment-plan instalments (§29): a known, fixed commitment, so they belong
+  //    with the unavoidable spend — which also keeps them out of the
+  //    discretionary pool (B − F) the pace widget burns down.
+  const plans = new Map<number, { label: string; amount: number }>()
+  for (const t of all) {
+    if (!t.plan || monthKey(t.txnDate) !== ym) continue
+    const cur = plans.get(t.plan.id) ?? { label: t.plan.name, amount: 0 }
+    cur.amount += t.amount
+    plans.set(t.plan.id, cur)
+  }
+  for (const [planId, p] of plans) {
+    const amount = round2(p.amount)
+    if (amount !== 0) lines.push({ merchantId: null, label: p.label, amount, kind: 'plan', actual: true, planId })
+  }
+
   lines.sort((a, b) => b.amount - a.amount)
   return { total: round2(lines.reduce((s, l) => s + l.amount, 0)), lines }
 }
@@ -269,6 +290,8 @@ export function monthlyUnavoidable(
  * made the dashboard report overspending.
  */
 function isSavingsMove(t: EnrichedTxn): boolean {
+  // Also true for payment-plan instalments (§29): they're synthetic too, and as
+  // fixed commitments they sit in the unavoidable total, not the discretionary burn.
   return t.synthetic === true
 }
 
@@ -438,6 +461,9 @@ export function suggestProjectionRules(
   const byMerchant = new Map<number, Agg>()
   for (const t of all) {
     if (t.flow !== 'expense' || t.amount <= 0) continue
+    // App-generated rows (goal ledger, payment-plan instalments) post like a bill
+    // but are never one the owner pays a biller for.
+    if (t.synthetic) continue
     if (skipCats.has(t.categoryName)) continue
     let a = byMerchant.get(t.merchantId)
     if (!a) {

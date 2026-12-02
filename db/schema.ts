@@ -1109,6 +1109,143 @@ export const notificationSeen = pgTable('notification_seen', {
   seenAt: timestamp('seen_at').defaultNow().notNull(),
 })
 
+/**
+ * Payment plans (the /plans page, BUSINESS_RULES.md §29): a big purchase moved
+ * out of the month it was paid and counted back as spending, in parts, over
+ * chosen future months. Charges join through `payment_plan_items`; the monthly
+ * instalments are DERIVED (app/lib/payment-plans.ts) from the terms below plus the
+ * months frozen in `payment_plan_entries` — never stored as transactions, so a
+ * re-sync can't duplicate them.
+ *
+ * mode 'amount' = fixed `monthly_amount`, end date computed; mode 'end' = fixed
+ * `end_month`, amount computed. A plan created from the app's suggestion is an
+ * 'amount' plan that keeps the one-line why in `suggestion_note`.
+ */
+export const paymentPlans = pgTable('payment_plans', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  emoji: text('emoji').notNull().default('💳'),
+  // The category every instalment counts under (defaults to the charges'
+  // dominant category). null = Uncategorized.
+  categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
+  mode: text('mode', { enum: ['amount', 'end'] })
+    .notNull()
+    .default('amount'),
+  monthlyAmount: numeric('monthly_amount', { precision: 10, scale: 2 }),
+  // YYYY-MM. end_month only for mode 'end'.
+  startMonth: text('start_month').notNull(),
+  endMonth: text('end_month'),
+  // Paused: months after this one (YYYY-MM) carry no payment until resumed.
+  pausedAfter: text('paused_after'),
+  suggestionNote: text('suggestion_note'),
+  // Linked project: anything added to it later joins this plan automatically.
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  note: text('note'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
+/**
+ * A charge (or refund) moved into a plan. `moved_amount` is the share the plan
+ * spreads — the charge minus any goal money already covering it (a refund is
+ * negative) — snapshotted so the plan only changes through a recorded,
+ * past-month-safe recalculation (the reconcile updates it when the underlying
+ * transaction changes). A transaction sits in at most one plan (unique).
+ * `transaction_id` is SET NULL (not cascade) so undoing an import leaves the
+ * snapshot behind for the reconcile to remove with a notice instead of silently
+ * shrinking the plan. `label` keeps the merchant name for those notices.
+ */
+export const paymentPlanItems = pgTable(
+  'payment_plan_items',
+  {
+    id: serial('id').primaryKey(),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => paymentPlans.id, { onDelete: 'cascade' }),
+    transactionId: integer('transaction_id').references(() => transactions.id, { onDelete: 'set null' }),
+    movedAmount: numeric('moved_amount', { precision: 10, scale: 2 }).notNull(),
+    label: text('label').notNull(),
+    // How it got here: picked by hand, auto-added from the linked project, an
+    // auto-matched refund, or a split part inheriting its parent's plan.
+    addedVia: text('added_via', { enum: ['manual', 'project', 'refund', 'split'] })
+      .notNull()
+      .default('manual'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('payment_plan_items_txn_idx').on(t.transactionId),
+    index('payment_plan_items_plan_idx').on(t.planId),
+  ]
+)
+
+/**
+ * The months a plan has already counted, plus one-off movements:
+ *  - 'scheduled' — a month's instalment FROZEN before a change, so later changes
+ *    never rewrite it (months after the last frozen one are recomputed);
+ *  - 'extra'     — a lump sum paid early that month ("pay off early");
+ *  - 'credit'    — overpayment handed back that month (negative) when the plan's
+ *    charges fell below what it had already counted.
+ * Unique per (plan, month, kind); writes are idempotent.
+ */
+export const paymentPlanEntries = pgTable(
+  'payment_plan_entries',
+  {
+    id: serial('id').primaryKey(),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => paymentPlans.id, { onDelete: 'cascade' }),
+    month: text('month').notNull(),
+    kind: text('kind', { enum: ['scheduled', 'extra', 'credit'] }).notNull(),
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('payment_plan_entries_unique_idx').on(t.planId, t.month, t.kind)]
+)
+
+/**
+ * A plan's history — every change, with the sentence shown to the owner
+ * ("Payment went from $500 to $640 starting Feb 2027 because Hotel X was
+ * added."). `automatic` marks changes the app made on its own (linked project,
+ * refund, a changed charge); those with `notify` also surface on the dashboard
+ * until `seen_at` is set. Numbers never change silently.
+ */
+export const paymentPlanEvents = pgTable(
+  'payment_plan_events',
+  {
+    id: serial('id').primaryKey(),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => paymentPlans.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    message: text('message').notNull(),
+    automatic: boolean('automatic').notNull().default(false),
+    notify: boolean('notify').notNull().default(false),
+    seenAt: timestamp('seen_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('payment_plan_events_plan_idx').on(t.planId)]
+)
+
+/**
+ * "Not part of this plan": a transaction the owner removed from a plan (or a
+ * refund suggestion they rejected) — so the linked-project sync and the refund
+ * matcher never put it back. Adding it by hand clears the row.
+ */
+export const paymentPlanDismissals = pgTable(
+  'payment_plan_dismissals',
+  {
+    id: serial('id').primaryKey(),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => paymentPlans.id, { onDelete: 'cascade' }),
+    transactionId: integer('transaction_id')
+      .notNull()
+      .references(() => transactions.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('payment_plan_dismissals_unique_idx').on(t.planId, t.transactionId)]
+)
+
 export const categoriesRelations = relations(categories, ({ many }) => ({
   merchants: many(merchants),
   transactions: many(transactions),
@@ -1232,3 +1369,7 @@ export type SubscriptionAlertDismissal = typeof subscriptionAlertDismissals.$inf
 export type SubscriptionRenewalDismissal = typeof subscriptionRenewalDismissals.$inferSelect
 export type AparecidaTransaction = typeof aparecidaTransactions.$inferSelect
 export type AparecidaImport = typeof aparecidaImports.$inferSelect
+export type PaymentPlan = typeof paymentPlans.$inferSelect
+export type PaymentPlanItem = typeof paymentPlanItems.$inferSelect
+export type PaymentPlanEntry = typeof paymentPlanEntries.$inferSelect
+export type PaymentPlanEvent = typeof paymentPlanEvents.$inferSelect

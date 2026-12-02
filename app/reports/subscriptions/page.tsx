@@ -3,7 +3,7 @@ import { StatCard } from '@/app/components/charts/StatCard'
 import { LineChart } from '@/app/components/charts/LineChart'
 import { BarList } from '@/app/components/charts/BarList'
 import { PriceSparkline } from '@/app/components/charts/PriceSparkline'
-import { loadAllFlows } from '@/app/lib/analytics'
+import { loadRawFlows } from '@/app/lib/analytics'
 import { buildSubscriptionWatch, type SubscriptionRow } from '@/app/lib/subscription-watch'
 import { loadAlertDismissals } from '@/app/actions/subscriptions'
 import {
@@ -68,7 +68,9 @@ function StatusBadge({ row }: { row: SubscriptionRow }) {
 }
 
 export default async function ReportsSubscriptionsPage() {
-  const all = await loadAllFlows()
+  // Real subscription charges as posted (a subscription moved into a payment
+  // plan is still billed by the merchant on its own schedule).
+  const all = await loadRawFlows()
   const dismissals = await loadAlertDismissals()
   const watch = buildSubscriptionWatch(all, dismissals)
   const dismissed = watch.rows.filter((r) => r.dismissedAlert)

@@ -1,4 +1,8 @@
 import { notFound } from 'next/navigation'
+import { eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { paymentPlans } from '@/db/schema'
+import { isDemoSession } from '@/app/lib/demo'
 import { AppShell } from '@/app/components/AppShell'
 import { ProjectDetailView } from '@/app/components/ProjectDetail'
 import {
@@ -19,11 +23,18 @@ export default async function ProjectDetailPage({
   const projectId = Number(id)
   if (!Number.isInteger(projectId)) notFound()
 
-  const [detail, candidates, autoFillReviews, { selfName, partnerName }] = await Promise.all([
+  const [detail, candidates, autoFillReviews, { selfName, partnerName }, linkedPlans] = await Promise.all([
     loadProjectDetail(projectId),
     loadProjectCandidates(projectId),
     loadAutoFillReviews(projectId),
     Promise.resolve(getPersonNames()),
+    // Payment plans linked to this project (§29): new members join them automatically.
+    (await isDemoSession())
+      ? Promise.resolve([])
+      : db
+          .select({ id: paymentPlans.id, name: paymentPlans.name, emoji: paymentPlans.emoji })
+          .from(paymentPlans)
+          .where(eq(paymentPlans.projectId, projectId)),
   ])
   if (!detail) notFound()
 
@@ -35,6 +46,7 @@ export default async function ProjectDetailPage({
         autoFillReviews={autoFillReviews}
         selfName={selfName}
         partnerName={partnerName}
+        linkedPlans={linkedPlans}
       />
     </AppShell>
   )
