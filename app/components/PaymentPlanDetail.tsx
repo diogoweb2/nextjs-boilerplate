@@ -1031,14 +1031,19 @@ function DeleteDialog({
   const counted = detail.schedule.filter((m) => m.status !== 'upcoming' && m.total !== 0)
   const months = [...new Set(detail.items.filter((i) => i.txnDate).map((i) => i.txnDate!.slice(0, 7)))].sort()
 
+  // Latest callbacks via a ref so focus moves to "Keep plan" once, on open.
+  const live = useRef({ onCancel, pending })
+  useEffect(() => {
+    live.current = { onCancel, pending }
+  }, [onCancel, pending])
   useEffect(() => {
     cancelRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !pending) onCancel()
+      if (e.key === 'Escape' && !live.current.pending) live.current.onCancel()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onCancel, pending])
+  }, [])
 
   return (
     <div

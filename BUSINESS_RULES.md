@@ -2944,7 +2944,8 @@ The dialog's optional covered amount + source goal books ordinary **Pay with goa
 (§10b): `spendFromGoal` per charge, biggest first, each capped at what the charge still owes and
 what the goal holds — negative contribution + offsetting Goal Spend income **dated on the charge
 and filed under its category** (so that part nets out of its own month's tile too), note
-`Payment plan · <name> — <merchant>`. The plan then spreads only `moved = a − g`. E.g. an $8,000
+`Payment plan #<id> · <name> — <merchant>` (the id is how delete finds exactly this plan's goal
+payments). The plan then spreads only `moved = a − g`. E.g. an $8,000
 trip with $3,000 from "Travel 2027": the goal drops by $3,000, December nets that $3,000 to zero,
 and $5,000 is spread over 2027. The plan page lists the coverage; deleting the plan offers to give
 the plan-made goal payments back (ticked by default).

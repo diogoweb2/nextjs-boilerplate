@@ -68,6 +68,12 @@ export function PaymentPlanDialog({
   const close = useCallback(() => {
     if (!busy) onClose()
   }, [busy, onClose])
+  // The key handler reads the latest `close` through a ref, so the effect below
+  // runs once per open — re-running it would bounce focus out of the dialog.
+  const closeRef = useRef(close)
+  useEffect(() => {
+    closeRef.current = close
+  }, [close])
 
   // Lock page scroll, trap Tab inside the dialog, close on Esc, and hand focus
   // back to whatever opened it.
@@ -78,7 +84,7 @@ export function PaymentPlanDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        close()
+        closeRef.current()
         return
       }
       if (e.key !== 'Tab' || !panelRef.current) return
@@ -100,7 +106,7 @@ export function PaymentPlanDialog({
       document.body.style.overflow = prevOverflow
       opener?.focus?.()
     }
-  }, [close])
+  }, [])
 
   return (
     <div

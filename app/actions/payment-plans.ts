@@ -378,7 +378,7 @@ export async function loadPaymentPlanDetail(id: number): Promise<PlanDetail | nu
       fromPlan: 0,
     }
     cur.amount = round2(cur.amount + amt)
-    if (r.note?.startsWith('Payment plan · ')) cur.fromPlan = round2(cur.fromPlan + amt)
+    if (r.note?.startsWith(coverageNotePrefix(id))) cur.fromPlan = round2(cur.fromPlan + amt)
     coverage.set(r.goalId, cur)
   }
 
@@ -741,6 +741,34 @@ function validTerms(
   return { error: 'Choose how to pay.' }
 }
 
+type CoverFacts = { id: number; amount: number; goalPaid: number; txnDate: string; merchantName: string; categoryId: number | null }
+
+/** The note every goal payment booked by plan `planId` carries — how delete finds them. */
+function coverageNote(planId: number, planName: string, merchant: string): string {
+  return `Payment plan #${planId} · ${planName} — ${merchant}`.slice(0, 200)
+}
+function coverageNotePrefix(planId: number): string {
+  return `Payment plan #${planId} · `
+}
+
+/** What `coverWithGoal` can cover: capped by the goal and by what the charges still owe. */
+async function coverableAmount(goalId: number, amount: number, facts: CoverFacts[]): Promise<number> {
+  const goal = (await loadGoalPickerItems()).find((g) => g.id === goalId)
+  if (!goal || goal.value <= 0) return 0
+  const owed = facts.reduce((s, f) => s + (f.amount > 0 ? Math.max(0, f.amount - f.goalPaid) : 0), 0)
+  return round2(Math.max(0, Math.min(amount, goal.value, owed)))
+}
+
+/** Undo every goal payment plan `planId` booked (gives that money back to the goal). */
+async function undoPlanCoverage(planId: number, txnIds: number[]): Promise<void> {
+  if (txnIds.length === 0) return
+  const rows = await db
+    .select({ id: goalEntries.id, txnId: goalEntries.spentOnTransactionId })
+    .from(goalEntries)
+    .where(and(inArray(goalEntries.spentOnTransactionId, txnIds), like(goalEntries.note, `${coverageNotePrefix(planId)}%`)))
+  for (const r of rows) if (r.txnId != null) await undoGoalPayment(r.txnId, r.id)
+}
+
 /**
  * Cover part of the charges with goal money — the existing "Pay with goal"
  * ledger move (negative contribution + offsetting Goal Spend income dated on the
@@ -748,14 +776,13 @@ function validTerms(
  * category so that part nets out in its own month. Returns what was covered.
  */
 async function coverWithGoal(
+  planId: number,
   planName: string,
   goalId: number,
   amount: number,
-  facts: { id: number; amount: number; goalPaid: number; txnDate: string; merchantName: string; categoryId: number | null }[]
+  facts: CoverFacts[]
 ): Promise<number> {
-  const goal = (await loadGoalPickerItems()).find((g) => g.id === goalId)
-  if (!goal || goal.value <= 0) return 0
-  let left = Math.min(round2(amount), goal.value)
+  let left = await coverableAmount(goalId, amount, facts)
   let covered = 0
   const charges = facts.filter((f) => f.amount > 0).sort((a, b) => b.amount - a.amount)
   for (const f of charges) {
@@ -768,7 +795,7 @@ async function coverWithGoal(
       amount: share,
       occurredAt: f.txnDate,
       categoryId: f.categoryId,
-      note: `Payment plan · ${planName} — ${f.merchantName}`.slice(0, 200),
+      note: coverageNote(planId, planName, f.merchantName),
       asIncome: true,
       spentOnTransactionId: f.id,
     })
@@ -818,17 +845,11 @@ export async function createPaymentPlan(input: CreatePlanInput): Promise<ActionR
     categoryId = c?.id ?? null
   }
 
-  let covered = 0
-  if (input.covered && input.covered.amount > 0) {
-    covered = await coverWithGoal(name, input.covered.goalId, input.covered.amount, eligible)
-    facts = await loadTxnFacts(eligible.map((f) => f.id))
-  }
-  const items = eligible.map((e) => {
-    const f = facts.get(e.id)!
-    return { transactionId: f.id, movedAmount: computeMoved(f.amount, f.goalPaid), label: f.merchantName }
-  })
-  const principal = round2(items.reduce((s, i) => s + i.movedAmount, 0))
-  if (principal <= 0) {
+  // Check the spread before touching anything: goal coverage can't leave $0.
+  const wantCover = input.covered && input.covered.amount > 0 ? input.covered : null
+  const expectedCover = wantCover ? await coverableAmount(wantCover.goalId, wantCover.amount, eligible) : 0
+  const movedBefore = round2(eligible.reduce((s, f) => s + computeMoved(f.amount, f.goalPaid), 0))
+  if (round2(movedBefore - expectedCover) <= 0) {
     return { ok: false, error: 'After the goal coverage there is nothing left to spread — the goal paid for all of it.' }
   }
 
@@ -845,6 +866,17 @@ export async function createPaymentPlan(input: CreatePlanInput): Promise<ActionR
       suggestionNote: input.suggestionNote?.trim().slice(0, 400) || null,
     })
     .returning({ id: paymentPlans.id })
+
+  // Coverage after the plan exists, so its goal payments carry the plan id.
+  let covered = 0
+  if (wantCover && expectedCover > 0) {
+    covered = await coverWithGoal(plan.id, name, wantCover.goalId, wantCover.amount, eligible)
+    facts = await loadTxnFacts(eligible.map((f) => f.id))
+  }
+  const items = eligible.map((e) => {
+    const f = facts.get(e.id)!
+    return { transactionId: f.id, movedAmount: computeMoved(f.amount, f.goalPaid), label: f.merchantName }
+  })
   const inserted = await db
     .insert(paymentPlanItems)
     .values(
@@ -860,6 +892,7 @@ export async function createPaymentPlan(input: CreatePlanInput): Promise<ActionR
     .returning({ moved: paymentPlanItems.movedAmount })
   if (inserted.length === 0) {
     await db.delete(paymentPlans).where(eq(paymentPlans.id, plan.id))
+    await undoPlanCoverage(plan.id, eligible.map((f) => f.id))
     return { ok: false, error: 'Those charges were just added to another plan.' }
   }
 
@@ -901,7 +934,7 @@ export async function addToPaymentPlan(
   const eligible = [...facts.values()].filter((f) => !ineligibleReason(f, planId) && f.planId == null)
   if (eligible.length === 0) return { ok: false, error: 'None of the selected rows can be added (already in a plan, or not a charge).' }
   if (covered && covered.amount > 0) {
-    await coverWithGoal(plan.name, covered.goalId, covered.amount, eligible)
+    await coverWithGoal(plan.id, plan.name, covered.goalId, covered.amount, eligible)
     facts = await loadTxnFacts(eligible.map((f) => f.id))
   }
   const add: ItemAdd[] = eligible.map((e) => {
@@ -1239,17 +1272,10 @@ export async function deletePaymentPlan(planId: number, opts: { returnCoverage?:
     .from(paymentPlanItems)
     .where(eq(paymentPlanItems.planId, planId))
   const txnIds = items.map((i) => i.txnId).filter((t): t is number => t != null)
-  const coverage =
-    opts.returnCoverage && txnIds.length
-      ? await db
-          .select({ id: goalEntries.id, txnId: goalEntries.spentOnTransactionId })
-          .from(goalEntries)
-          .where(and(inArray(goalEntries.spentOnTransactionId, txnIds), like(goalEntries.note, 'Payment plan · %')))
-      : []
   // Delete first (cascades items/entries/events/dismissals), then give the goal
   // money back — so undoing the goal payment can't re-trigger this plan.
   await db.delete(paymentPlans).where(eq(paymentPlans.id, planId))
-  for (const c of coverage) if (c.txnId != null) await undoGoalPayment(c.txnId, c.id)
+  if (opts.returnCoverage) await undoPlanCoverage(planId, txnIds)
   revalidatePlans()
   return { ok: true }
 }
