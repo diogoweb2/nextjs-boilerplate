@@ -7,15 +7,22 @@ import assert from 'node:assert/strict'
 import type { EnrichedTxn } from '@/app/lib/analytics'
 import {
   applyPaymentPlans,
+  computeMoved,
   computeSchedule,
   creditOwed,
   describeChange,
+  ineligibleReason,
+  linkedProjectCandidates,
+  linkedProjectChanges,
   monthsToFreeze,
+  planProjectSpread,
   suggestPlan,
   withFrozen,
   type LedgerPlan,
   type PlanEntry,
+  type PlanItemVia,
   type PlanTerms,
+  type TxnFacts,
 } from '@/app/lib/payment-plans'
 
 const amountTerms = (monthly: number, start = '2027-01'): PlanTerms => ({
@@ -386,5 +393,165 @@ describe('applyPaymentPlans — the accounting rule', () => {
     assert.equal(totalSpend(out), totalSpend(raw))
     assert.equal(spendIn(out, '2027-01'), 500) // January is never rewritten
     assert.equal(spendIn(out, '2027-02'), -500) // Feb's own $500 instalment − the $1,000 credit
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Starting a plan from a project — "Spread this trip over months" (create & link)
+// ---------------------------------------------------------------------------
+
+function fact(id: number, amount: number, extra: Partial<TxnFacts> = {}): TxnFacts {
+  return {
+    id,
+    txnDate: '2026-04-05',
+    amount,
+    flow: 'expense',
+    isPayment: false,
+    synthetic: false,
+    merchantId: id,
+    merchantName: `Merchant ${id}`,
+    categoryId: 7,
+    goalPaid: 0,
+    planId: null,
+    ...extra,
+  }
+}
+
+describe('starting a plan from a project (create-and-link)', () => {
+  // A trip project: flights, lodging (partly paid by a goal), a taxi, groceries
+  // the owner unticks, a refund, a charge already in another plan, a card
+  // payment and a $0 row.
+  const members: TxnFacts[] = [
+    fact(1, 2400, { txnDate: '2026-02-10', merchantName: 'Air Canada' }),
+    fact(2, 1800, { txnDate: '2026-03-01', merchantName: 'Airbnb', goalPaid: 300 }),
+    fact(3, 45.5, { merchantName: 'Uber' }),
+    fact(4, 62.4, { merchantName: 'Tesco', categoryId: 9 }),
+    fact(5, -120, { txnDate: '2026-04-20', merchantName: 'Airbnb' }),
+    fact(6, 900, { merchantName: 'Hotel X', planId: 77 }),
+    fact(7, 500, { merchantName: 'Payment - thank you', isPayment: true }),
+    fact(8, 0, { merchantName: 'Zero row' }),
+  ]
+  const GROCERIES = 4
+  const PLAN = 42
+
+  test('every eligible member joins unless unticked; unticked ones are remembered, the rest skipped', () => {
+    const pick = planProjectSpread(members, [GROCERIES, 999], null) // 999 isn't a member: ignored
+    assert.deepEqual(
+      pick.join.map((f) => f.id),
+      [1, 2, 3, 5]
+    )
+    assert.deepEqual(pick.dismiss, [GROCERIES])
+    assert.deepEqual(pick.skipped, [
+      { id: 6, reason: 'already in another plan' },
+      { id: 7, reason: 'a card payment' },
+      { id: 8, reason: 'a $0 row' },
+    ])
+    assert.deepEqual(pick.alreadyIn, [])
+    assert.equal(pick.chargesTotal, 4125.5) // 2400 + 1800 + 45.50 − 120 (the refund nets)
+    assert.equal(pick.movedTotal, 3825.5) // the goal-covered $300 of the Airbnb stays in March
+  })
+
+  test('the dialog total is the server total (same per-charge share, same eligibility)', () => {
+    const ticked = members.filter((f) => !ineligibleReason(f, null) && f.id !== GROCERIES)
+    const dialogSpread = ticked.reduce((s, f) => s + computeMoved(f.amount, f.goalPaid), 0)
+    assert.equal(Math.round(dialogSpread * 100) / 100, planProjectSpread(members, [GROCERIES], null).movedTotal)
+  })
+
+  test('nothing unticked → every eligible member joins; everything unticked → nothing does', () => {
+    assert.deepEqual(
+      planProjectSpread(members, [], null).join.map((f) => f.id),
+      [1, 2, 3, 4, 5]
+    )
+    const none = planProjectSpread(members, [1, 2, 3, 4, 5], null)
+    assert.equal(none.join.length, 0)
+    assert.deepEqual(none.dismiss, [1, 2, 3, 4, 5])
+    assert.equal(none.movedTotal, 0)
+  })
+
+  test('a duplicated member is counted once', () => {
+    const pick = planProjectSpread([...members, members[0]], [GROCERIES], null)
+    assert.equal(pick.join.filter((f) => f.id === 1).length, 1)
+    assert.equal(pick.movedTotal, 3825.5)
+  })
+
+  test('adding to an existing plan: its own charges stay put, nothing is double-counted', () => {
+    const pick = planProjectSpread(members, [GROCERIES], 77)
+    assert.deepEqual(pick.alreadyIn, [6]) // Hotel X is already in plan 77
+    assert.ok(!pick.skipped.some((x) => x.id === 6))
+    assert.deepEqual(
+      pick.join.map((f) => f.id),
+      [1, 2, 3, 5]
+    )
+  })
+
+  // What createProjectPaymentPlan stores, then what the linked-project sweep does.
+  const pick = planProjectSpread(members, [GROCERIES], null)
+  const items: { id: number; transactionId: number | null; addedVia: PlanItemVia }[] = pick.join.map((f, i) => ({
+    id: 100 + i,
+    transactionId: f.id,
+    addedVia: 'project',
+  }))
+  const memberIds = members.map((f) => f.id)
+  const sweep = (ids: number[], known: TxnFacts[] = members, planItems = items) => {
+    const byId = new Map(known.map((f) => [f.id, f]))
+    const facts = new Map<number, TxnFacts>()
+    for (const id of linkedProjectCandidates(ids, planItems, pick.dismiss)) {
+      const f = byId.get(id)
+      if (f) facts.set(id, f)
+    }
+    return linkedProjectChanges({ planId: PLAN, memberIds: ids, items: planItems, dismissedIds: pick.dismiss, facts })
+  }
+
+  test('right after linking the sweep has nothing to do — unticked groceries stay out', () => {
+    assert.deepEqual(sweep(memberIds), { add: [], remove: [] })
+  })
+
+  test('a charge added to the project later joins the plan automatically', () => {
+    const taxi = fact(9, 38.25, { txnDate: '2026-05-02', merchantName: 'Black cab' })
+    assert.deepEqual(sweep([...memberIds, 9], [...members, taxi]), {
+      add: [{ transactionId: 9, movedAmount: 38.25, label: 'Black cab' }],
+      remove: [],
+    })
+  })
+
+  test('removing a charge from the project takes it out of the plan; a hand-added one stays', () => {
+    const withManual = [...items, { id: 200, transactionId: 50, addedVia: 'manual' as const }]
+    const res = sweep(
+      memberIds.filter((id) => id !== 3),
+      members,
+      withManual
+    )
+    assert.deepEqual(res.remove, [102]) // the Uber item; #50 joined by hand, not through the project
+    assert.deepEqual(res.add, [])
+  })
+
+  test('a member freed from its other plan joins at the next sweep (it was skipped, not dismissed)', () => {
+    const freed = members.map((f) => (f.id === 6 ? { ...f, planId: null } : f))
+    assert.deepEqual(sweep(memberIds, freed).add, [{ transactionId: 6, movedAmount: 900, label: 'Hotel X' }])
+  })
+
+  test('the accounting: only ticked charges leave their months, nothing disappears', () => {
+    const raw = members
+      .filter((f) => !f.isPayment)
+      .map((f) =>
+        txn(f.id, f.txnDate, f.amount, {
+          merchantName: f.merchantName,
+          ...(f.id === GROCERIES ? { categoryName: 'Groceries', categoryId: 9 } : {}),
+        })
+      )
+    const ledger = {
+      plans: [{ ...plan(pick.movedTotal, amountTerms(500)), id: PLAN, itemCount: pick.join.length }],
+      items: pick.join.map((f) => ({ planId: PLAN, transactionId: f.id, movedAmount: computeMoved(f.amount, f.goalPaid) })),
+    }
+    const out = applyPaymentPlans(raw, ledger, { curMonth: '2026-12', throughMonth: '2030-12' })
+    assert.equal(spendIn(out, '2026-02'), 0) // the flights move
+    assert.equal(spendIn(out, '2026-03'), 300) // only the goal-covered part of the Airbnb stays
+    // April: the taxi and the refund move; the unticked groceries and the other plan's hotel stay.
+    assert.equal(spendIn(out, '2026-04'), 962.4)
+    assert.equal(out.find((t) => t.id === GROCERIES)!.amount, 62.4)
+    const instalments = out.filter((t) => t.plan).reduce((s, t) => s + t.amount, 0)
+    assert.equal(Math.round(instalments * 100) / 100, 3825.5)
+    assert.equal(spendIn(out, '2027-01'), 500)
+    assert.equal(totalSpend(out), totalSpend(raw))
   })
 })

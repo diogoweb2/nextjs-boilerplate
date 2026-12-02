@@ -598,3 +598,137 @@ export function applyPaymentPlans(
 export function outstandingTotal(schedules: PlanSchedule[]): number {
   return round2(schedules.reduce((s, x) => s + Math.max(0, x.remaining), 0))
 }
+
+// ---------------------------------------------------------------------------
+// Who can join a plan, and how a project feeds one (pure, shared by the
+// actions, the store's linked-project sync and the tests)
+// ---------------------------------------------------------------------------
+
+/** What a plan needs to know about a transaction before it can join. */
+export type TxnFacts = {
+  id: number
+  txnDate: string
+  amount: number
+  flow: 'expense' | 'income' | 'transfer'
+  isPayment: boolean
+  synthetic: boolean
+  merchantId: number
+  merchantName: string
+  categoryId: number | null
+  goalPaid: number
+  /** The plan it already sits in, if any. */
+  planId: number | null
+}
+
+/** How an item got into its plan (`payment_plan_items.added_via`). */
+export type PlanItemVia = 'manual' | 'project' | 'refund' | 'split'
+
+/**
+ * The share of a transaction a plan spreads: a charge minus the goal money
+ * already covering it (that part stays in its month, netted by the Goal Spend
+ * income); a refund moves whole (it's negative and reduces the plan).
+ */
+export function computeMoved(amount: number, goalPaid: number): number {
+  if (amount > 0) return round2(Math.max(0, amount - goalPaid))
+  return round2(amount)
+}
+
+/** Why a transaction can't join a plan (null = it can). */
+export function ineligibleReason(f: TxnFacts | undefined, targetPlanId: number | null): string | null {
+  if (!f) return 'not found'
+  if (f.isPayment) return 'a card payment'
+  if (f.flow !== 'expense') return f.flow === 'income' ? 'income, not a charge' : 'an internal transfer'
+  if (f.synthetic) return 'an app-generated goal row'
+  if (toCents(f.amount) === 0) return 'a $0 row'
+  if (f.planId != null && f.planId !== targetPlanId) return 'already in another plan'
+  return null
+}
+
+export type ProjectSpread = {
+  /** Eligible members the owner kept ticked → they join the plan. */
+  join: TxnFacts[]
+  /** Eligible members the owner unticked → "not part of this plan" (dismissals). */
+  dismiss: number[]
+  /** Members that can't join (another plan, a card payment, a transfer, $0…). */
+  skipped: { id: number; reason: string }[]
+  /** Members already in the target plan (add-to-existing) — left as they are. */
+  alreadyIn: number[]
+  /** Σ the joining charges (refunds net) and Σ what the plan will spread. */
+  chargesTotal: number
+  movedTotal: number
+}
+
+/**
+ * "Spread this trip over months" — which of a project's members join the plan
+ * the project gets linked to (BUSINESS_RULES.md §29, *Starting a plan from a
+ * project*):
+ *  - every eligible member joins unless the owner unticked it;
+ *  - an unticked eligible member is remembered as "not part of this plan", so
+ *    the linked-project sync never pulls it in later;
+ *  - a member that can't join (in another plan, a card payment, a transfer, a
+ *    $0 row…) is skipped — neither added nor dismissed, exactly like linking
+ *    a project from the plan page;
+ *  - a member already in the target plan stays as it is.
+ * The owner's choice travels as the UNTICKED ids, so a charge that reached the
+ * project while the dialog was open joins — as it would right after linking.
+ */
+export function planProjectSpread(
+  members: TxnFacts[],
+  excluded: Iterable<number>,
+  targetPlanId: number | null
+): ProjectSpread {
+  const skip = new Set(excluded)
+  const out: ProjectSpread = { join: [], dismiss: [], skipped: [], alreadyIn: [], chargesTotal: 0, movedTotal: 0 }
+  const seen = new Set<number>()
+  for (const f of members) {
+    if (seen.has(f.id)) continue
+    seen.add(f.id)
+    const reason = ineligibleReason(f, targetPlanId)
+    if (reason) out.skipped.push({ id: f.id, reason })
+    else if (targetPlanId != null && f.planId === targetPlanId) out.alreadyIn.push(f.id)
+    else if (skip.has(f.id)) out.dismiss.push(f.id)
+    else out.join.push(f)
+  }
+  out.chargesTotal = round2(out.join.reduce((s, f) => s + f.amount, 0))
+  out.movedTotal = round2(out.join.reduce((s, f) => s + computeMoved(f.amount, f.goalPaid), 0))
+  return out
+}
+
+type LinkedItem = { id: number; transactionId: number | null; addedVia: PlanItemVia }
+
+/** Project members a linked plan hasn't seen yet: not in it, not dismissed from it. */
+export function linkedProjectCandidates(
+  memberIds: Iterable<number>,
+  items: LinkedItem[],
+  dismissedIds: Iterable<number>
+): number[] {
+  const mine = new Set(items.map((i) => i.transactionId))
+  const skip = new Set(dismissedIds)
+  return [...new Set(memberIds)].filter((id) => !mine.has(id) && !skip.has(id))
+}
+
+/**
+ * The linked-project sync's decision for one plan: members it hasn't seen join
+ * (unless they can't — another plan, a card payment…), and a charge that joined
+ * *because of* the project (`added_via = 'project'`) leaves when it leaves the
+ * project. `facts` needs the `linkedProjectCandidates` only.
+ */
+export function linkedProjectChanges(input: {
+  planId: number
+  memberIds: Iterable<number>
+  items: LinkedItem[]
+  dismissedIds: Iterable<number>
+  facts: Map<number, TxnFacts>
+}): { add: { transactionId: number; movedAmount: number; label: string }[]; remove: number[] } {
+  const members = new Set(input.memberIds)
+  const add: { transactionId: number; movedAmount: number; label: string }[] = []
+  for (const id of linkedProjectCandidates(members, input.items, input.dismissedIds)) {
+    const f = input.facts.get(id)
+    if (!f || ineligibleReason(f, input.planId)) continue
+    add.push({ transactionId: id, movedAmount: computeMoved(f.amount, f.goalPaid), label: f.merchantName })
+  }
+  const remove = input.items
+    .filter((i) => i.addedVia === 'project' && i.transactionId != null && !members.has(i.transactionId))
+    .map((i) => i.id)
+  return { add, remove }
+}

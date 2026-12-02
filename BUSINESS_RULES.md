@@ -1412,7 +1412,10 @@ many-to-many join, unique on `(project, transaction)`, cascade on either delete)
 `app/projects/[id]/page.tsx` (detail); UI `ProjectsManager.tsx` + `ProjectDetail.tsx`.
 
 - **Linked payment plan (§29).** A payment plan can link a project: every transaction added to
-  the project later joins the plan automatically (with a notice). The project page shows the link.
+  the project later joins the plan automatically (with a notice). The header's **💳 Spread this
+  trip over months** starts one from the project — every eligible member ticked, untick what stays
+  out — and links it; once linked the header shows **"💳 In payment plan: <name>"** (a link to the
+  plan) and the card repeats the link.
 - **Pure overlay (no AI).** Membership never recategorizes a transaction or changes its `flow`,
   so spend analytics, Budget, Income and the runway are **untouched**. A transaction can belong
   to more than one project. Removing it from a project never alters the transaction. All
@@ -2809,8 +2812,9 @@ balance, a bill or a card statement.
 Engine (pure, unit-tested): `app/lib/payment-plans.ts` + `payment-plans.test.ts` (`npm test`).
 DB layer (auth-free, also run by the sync ingest): `app/lib/payment-plans-store.ts`. Actions and
 loaders: `app/actions/payment-plans.ts`. UI: `PaymentPlanDialog.tsx` (Activity → Select → 💳 Move
-to payment plan), `PaymentPlansView.tsx` (`/plans`), `PaymentPlanDetail.tsx` (`/plans/[id]`),
-`PlanNoticesBanner.tsx`, `PlansOutstandingStrip.tsx`, shared bits in `PaymentPlanBits.tsx`.
+to payment plan, and the project page's 💳 Spread this trip over months), `PaymentPlansView.tsx`
+(`/plans`), `PaymentPlanDetail.tsx` (`/plans/[id]`), `PlanNoticesBanner.tsx`,
+`PlansOutstandingStrip.tsx`, shared bits in `PaymentPlanBits.tsx`.
 
 ### Tables (`db/schema.ts`)
 - **`payment_plans`** — name, emoji, `category_id` (what every instalment counts as; defaults to
@@ -2960,13 +2964,57 @@ plan and the parent's share shrinks by the same amount, so payments don't move
 (`inheritSplitMembership`); unsplitting folds back the same way.
 
 ### Linked project
-A plan can link one project (plan page → Linked project). From then on every transaction added
+A plan can link one project (plan page → Linked project, or by starting the plan from the project
+page — next section). From then on every transaction added
 to the project (Activity "Add to project", the project's search / suggestions / auto-fill, the
 camping sync) joins the plan with an **automatic** notice, recalculating from next month on. A
 charge that joined *because of* the project leaves when it's removed from the project. Linking
 asks whether to move the project's existing charges in now; if not, they're recorded as
 dismissals so only later additions arrive. Unlinking stops auto-adding (charges already in stay).
-The project page shows "💳 Linked to payment plan …".
+The project page shows "💳 Linked to payment plan …". The sync's decision for one plan is pure
+(`linkedProjectCandidates` / `linkedProjectChanges`): members the plan hasn't seen and wasn't told
+to leave out join unless they can't (another plan, a card payment…); `added_via = 'project'`
+items whose transaction left the project are removed.
+
+### Starting a plan from a project — "💳 Spread this trip over months"
+The project page header (next to Edit; on a phone, its own full-width row under the header)
+offers **💳 Spread this trip over months** while the project has members and no linked plan. Once
+a plan follows the project it becomes **"💳 In payment plan: <name> →"**, a link to the plan
+("+N more" when several plans follow it). The button opens the same dialog as Activity
+(`PaymentPlanDialog` with `project`), loaded by `loadProjectPlanDialogContext` from the project's
+**confirmed members** — not dismissed, not waiting for review: exactly what its total counts.
+- **Every eligible member starts ticked.** The owner unticks what stays out (e.g. groceries
+  bought during the trip) row by row ("Pick charges one by one") or a whole category in one tap
+  (category chips with an all / some / none box; All · None for everything). Members that can't
+  join — already in another plan, card payments, income, transfers, $0 rows, goal rows — show
+  greyed with the reason. Refunds start ticked like charges and lower the plan; a goal-covered
+  part stays in its month exactly as in *Already covered* below.
+- The charges line reads "N of M charges · $total" and the preview "**$X to spread**", live over
+  the ticked charges. Name and icon are prefilled from the project (its name and emoji; changing
+  the category keeps the project's emoji). The suggestion's "typical month" leaves the whole
+  project out — the trip is what's atypical.
+- **New plan** (`createProjectPaymentPlan`). The server re-reads the members and applies
+  `planProjectSpread` (pure, unit-tested): every eligible member joins **except the unticked ids
+  the dialog sends** — so a charge that reached the project while the dialog was open still joins,
+  as it would right after linking. Items are stored with `added_via = 'project'` (they leave the
+  plan if they leave the project). Unticked eligible members become **dismissals** ("not part of
+  this plan"), so the link never pulls them in. Members that couldn't join are skipped — neither
+  added nor dismissed — exactly like linking from the plan page, so one freed later (its other
+  plan deleted) arrives with the next sweep. Then the project is **linked**. The order is the
+  safety: plan created unlinked → goal coverage → items → dismissals → link, so a sweep running
+  in between can never add an unticked member. History: *"Created from project Lisbon 2027 with 42
+  charges ($6,480) — $6,480 spread as $540/mo from Jan 2027 to Dec 2027 (12 months)."* then
+  *"Linked to project Lisbon 2027 — anything added to it from now on joins this plan
+  automatically. The 5 charges left out stay in their months."*
+- **Add to existing** (`addProjectToPaymentPlan`): the same selection joins through the usual
+  freeze-then-recalculate path (`changePlanItems`, e.g. *"… because Air Canada and 41 more
+  ($6,480 in all) from project Lisbon 2027 were added."*). A plan **with no project** gets linked to
+  this one (unticked members dismissed first, like a new plan). A plan that **already follows
+  another project** keeps that link — a plan follows one project — so these charges join by hand
+  (`added_via = 'manual'`, no dismissals) and the dialog says later ones won't follow.
+- After confirming, the page shows *"✓ Created Lisbon 2027. $6,480 now counts as $540/mo from Jan
+  2027 to Dec 2027. Charges added to Lisbon 2027 later join it automatically. View plan →"* and the
+  header switches to the plan link. Demo: the demo project shows its link to the demo plan.
 
 ### Refunds on planned charges
 A refund (negative expense, not in a plan) from a merchant that has a charge in a plan, dated on
