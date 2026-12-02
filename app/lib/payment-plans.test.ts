@@ -12,6 +12,7 @@ import {
   creditOwed,
   describeChange,
   ineligibleReason,
+  itemsToDetach,
   linkedProjectCandidates,
   linkedProjectChanges,
   monthsToFreeze,
@@ -528,6 +529,24 @@ describe('starting a plan from a project (create-and-link)', () => {
   test('a member freed from its other plan joins at the next sweep (it was skipped, not dismissed)', () => {
     const freed = members.map((f) => (f.id === 6 ? { ...f, planId: null } : f))
     assert.deepEqual(sweep(memberIds, freed).add, [{ transactionId: 6, movedAmount: 900, label: 'Hotel X' }])
+  })
+
+  test('linking a plan that already holds another project’s charges keeps them (they become manual)', () => {
+    // A plan started from project "Montreal" (#300, #301), unlinked, then picked
+    // as "Add to existing" from this project.
+    const earlier = [
+      { id: 900, transactionId: 300, addedVia: 'project' as const },
+      { id: 901, transactionId: 301, addedVia: 'project' as const },
+      { id: 902, transactionId: null, addedVia: 'project' as const }, // import undone
+      { id: 903, transactionId: 302, addedVia: 'manual' as const },
+    ]
+    const detach = itemsToDetach([...earlier, ...items], memberIds)
+    assert.deepEqual(detach, [900, 901]) // this project's own items keep following it
+    // Without the detach the sweep would drop them as "removed from the project"…
+    assert.deepEqual(sweep(memberIds, members, [...items, ...earlier]).remove, [900, 901])
+    // …after it, nothing leaves.
+    const detached = [...items, ...earlier.map((i) => (detach.includes(i.id) ? { ...i, addedVia: 'manual' as const } : i))]
+    assert.deepEqual(sweep(memberIds, members, detached), { add: [], remove: [] })
   })
 
   test('the accounting: only ticked charges leave their months, nothing disappears', () => {

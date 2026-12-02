@@ -35,6 +35,7 @@ import {
   creditOwed,
   describeChange,
   ineligibleReason,
+  itemsToDetach,
   linkedProjectCandidates,
   linkedProjectChanges,
   monthLabel,
@@ -571,6 +572,38 @@ export async function syncLinkedProjectPlans(opts: { projectIds?: number[] } = {
       }
     )
   }
+}
+
+/**
+ * Call right before setting a plan's `project_id`: charges that joined through
+ * an earlier link to another project become 'manual' (see `itemsToDetach`), so
+ * linking never makes the sweep drop them. Returns how many were detached.
+ */
+export async function detachForeignProjectItems(planId: number, projectId: number): Promise<number> {
+  const [items, members] = await Promise.all([
+    db
+      .select({ id: paymentPlanItems.id, transactionId: paymentPlanItems.transactionId, addedVia: paymentPlanItems.addedVia })
+      .from(paymentPlanItems)
+      .where(and(eq(paymentPlanItems.planId, planId), eq(paymentPlanItems.addedVia, 'project'))),
+    db
+      .select({ txnId: projectTransactions.transactionId })
+      .from(projectTransactions)
+      .where(
+        and(
+          eq(projectTransactions.projectId, projectId),
+          eq(projectTransactions.dismissed, false),
+          eq(projectTransactions.needsReview, false)
+        )
+      ),
+  ])
+  const ids = itemsToDetach(items, members.map((m) => m.txnId))
+  if (ids.length === 0) return 0
+  const rows = await db
+    .update(paymentPlanItems)
+    .set({ addedVia: 'manual' })
+    .where(and(eq(paymentPlanItems.planId, planId), inArray(paymentPlanItems.id, ids), eq(paymentPlanItems.addedVia, 'project')))
+    .returning({ id: paymentPlanItems.id })
+  return rows.length
 }
 
 export type RefundCandidate = {

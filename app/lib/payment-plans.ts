@@ -708,6 +708,22 @@ export function linkedProjectCandidates(
 }
 
 /**
+ * Linking a plan to a project: items that came in through an EARLIER link to a
+ * different project (`added_via = 'project'`, not members of this one) must
+ * stop counting as project items first, or the sweep would read them as
+ * members that left the new project and remove them — exactly the set
+ * `linkedProjectChanges` would remove. They become 'manual': they stay in the
+ * plan, they just don't follow a project. (Items whose transaction is gone are
+ * the reconcile's business, not the sweep's.)
+ */
+export function itemsToDetach(items: LinkedItem[], memberIds: Iterable<number>): number[] {
+  const members = new Set(memberIds)
+  return items
+    .filter((i) => i.addedVia === 'project' && i.transactionId != null && !members.has(i.transactionId))
+    .map((i) => i.id)
+}
+
+/**
  * The linked-project sync's decision for one plan: members it hasn't seen join
  * (unless they can't — another plan, a card payment…), and a charge that joined
  * *because of* the project (`added_via = 'project'`) leaves when it leaves the

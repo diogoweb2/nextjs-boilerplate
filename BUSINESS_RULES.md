@@ -2974,7 +2974,11 @@ dismissals so only later additions arrive. Unlinking stops auto-adding (charges 
 The project page shows "💳 Linked to payment plan …". The sync's decision for one plan is pure
 (`linkedProjectCandidates` / `linkedProjectChanges`): members the plan hasn't seen and wasn't told
 to leave out join unless they can't (another plan, a card payment…); `added_via = 'project'`
-items whose transaction left the project are removed.
+items whose transaction left the project are removed. Because `added_via` doesn't say *which*
+project, linking (from either place) first turns `project` items that aren't members of the newly
+linked project — charges that came in through an earlier link to another project — into `manual`
+ones (`itemsToDetach` / `detachForeignProjectItems`): they stay in the plan instead of being read
+as members that left the new project.
 
 ### Starting a plan from a project — "💳 Spread this trip over months"
 The project page header (next to Edit; on a phone, its own full-width row under the header)

@@ -47,6 +47,7 @@ import {
   computeMoved,
   currentPlanMonth,
   describeItems,
+  detachForeignProjectItems,
   findRefundMatches,
   freezePlan,
   ineligibleReason,
@@ -1040,6 +1041,7 @@ async function dismissFromPlan(planId: number, txnIds: number[]): Promise<void> 
 
 /** Link the project — always AFTER `dismissFromPlan`, so a concurrent sweep can't add the unticked members. */
 async function linkProjectToPlan(planId: number, project: { id: number; name: string }, leftOut: number): Promise<void> {
+  await detachForeignProjectItems(planId, project.id)
   await db.update(paymentPlans).set({ projectId: project.id, updatedAt: new Date() }).where(eq(paymentPlans.id, planId))
   const one = leftOut === 1
   await recordEvent(planId, {
@@ -1442,6 +1444,9 @@ export async function linkPaymentPlanProject(
   }
   const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1)
   if (!project) return { ok: false, error: 'That project no longer exists.' }
+  // Charges that came in through an earlier link to another project stay (as
+  // hand-added) instead of being read as members that left this one.
+  await detachForeignProjectItems(planId, projectId)
   await db.update(paymentPlans).set({ projectId, updatedAt: new Date() }).where(eq(paymentPlans.id, planId))
   await recordEvent(planId, {
     kind: 'linked',

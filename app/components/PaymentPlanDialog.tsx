@@ -414,7 +414,8 @@ function DialogBody({
   }
 
   const category = ctx.categories.find((c) => c.id === categoryId) ?? null
-  const accent = category?.color ?? existing?.categoryColor ?? 'var(--accent)'
+  // The preview takes the colour of the plan the money lands in.
+  const accent = (target === 'existing' ? existing?.categoryColor : category?.color) ?? 'var(--accent)'
 
   return (
     <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
