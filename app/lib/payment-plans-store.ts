@@ -30,9 +30,14 @@ import {
 } from '@/db/schema'
 import { torontoTodayIso } from '@/app/lib/anchor'
 import {
+  computeMoved,
   computeSchedule,
   creditOwed,
   describeChange,
+  ineligibleReason,
+  itemsToDetach,
+  linkedProjectCandidates,
+  linkedProjectChanges,
   monthLabel,
   monthsToFreeze,
   money,
@@ -43,7 +48,12 @@ import {
   type PlanEntry,
   type PlanLedger,
   type PlanTerms,
+  type TxnFacts,
 } from '@/app/lib/payment-plans'
+
+// The eligibility rules are pure (tested in payment-plans.test.ts); re-exported
+// so callers keep importing them from here.
+export { computeMoved, ineligibleReason, type TxnFacts }
 
 type PlanRow = typeof paymentPlans.$inferSelect
 type ItemRow = typeof paymentPlanItems.$inferSelect
@@ -62,16 +72,6 @@ export function termsOf(p: Pick<PlanRow, 'mode' | 'monthlyAmount' | 'endMonth' |
     startMonth: p.startMonth,
     pausedAfter: p.pausedAfter,
   }
-}
-
-/**
- * The share of a transaction a plan spreads: a charge minus the goal money
- * already covering it (that part stays in its month, netted by the Goal Spend
- * income); a refund moves whole (it's negative and reduces the plan).
- */
-export function computeMoved(amount: number, goalPaid: number): number {
-  if (amount > 0) return round2(Math.max(0, amount - goalPaid))
-  return round2(amount)
 }
 
 function sumMoved(items: { movedAmount: string | number }[]): number {
@@ -182,22 +182,6 @@ export async function goalPaidByTxn(txnIds: number[]): Promise<Map<number, numbe
   return out
 }
 
-/** What a plan needs to know about a transaction before it can join. */
-export type TxnFacts = {
-  id: number
-  txnDate: string
-  amount: number
-  flow: 'expense' | 'income' | 'transfer'
-  isPayment: boolean
-  synthetic: boolean
-  merchantId: number
-  merchantName: string
-  categoryId: number | null
-  goalPaid: number
-  /** The plan it already sits in, if any. */
-  planId: number | null
-}
-
 export async function loadTxnFacts(txnIds: number[]): Promise<Map<number, TxnFacts>> {
   const out = new Map<number, TxnFacts>()
   const ids = [...new Set(txnIds)].filter((n) => Number.isInteger(n) && n > 0)
@@ -242,17 +226,6 @@ export async function loadTxnFacts(txnIds: number[]): Promise<Map<number, TxnFac
     })
   }
   return out
-}
-
-/** Why a transaction can't join a plan (null = it can). */
-export function ineligibleReason(f: TxnFacts | undefined, targetPlanId: number | null): string | null {
-  if (!f) return 'not found'
-  if (f.isPayment) return 'a card payment'
-  if (f.flow !== 'expense') return f.flow === 'income' ? 'income, not a charge' : 'an internal transfer'
-  if (f.synthetic) return 'an app-generated goal row'
-  if (toCents(f.amount) === 0) return 'a $0 row'
-  if (f.planId != null && f.planId !== targetPlanId) return 'already in another plan'
-  return null
 }
 
 // ---------------------------------------------------------------------------
@@ -577,24 +550,15 @@ export async function syncLinkedProjectPlans(opts: { projectIds?: number[] } = {
         .from(paymentPlanDismissals)
         .where(eq(paymentPlanDismissals.planId, l.planId)),
     ])
-    const memberIds = new Set(members.map((m) => m.txnId))
-    const mine = new Set(items.map((i) => i.txnId))
-    const skip = new Set(dismissed.map((d) => d.txnId))
-    const candidates = [...memberIds].filter((id) => !mine.has(id) && !skip.has(id))
-    const facts = await loadTxnFacts(candidates)
-    const add: ItemAdd[] = []
-    for (const id of candidates) {
-      const f = facts.get(id)
-      if (ineligibleReason(f, l.planId)) continue // in another plan, a payment, income…
-      add.push({ transactionId: id, movedAmount: computeMoved(f!.amount, f!.goalPaid), label: f!.merchantName, addedVia: 'project' })
-    }
-    const remove = items
-      .filter((i) => i.addedVia === 'project' && i.txnId != null && !memberIds.has(i.txnId))
-      .map((i) => i.id)
+    const memberIds = members.map((m) => m.txnId)
+    const planItems = items.map((i) => ({ id: i.id, transactionId: i.txnId, addedVia: i.addedVia }))
+    const dismissedIds = dismissed.map((d) => d.txnId)
+    const facts = await loadTxnFacts(linkedProjectCandidates(memberIds, planItems, dismissedIds))
+    const { add, remove } = linkedProjectChanges({ planId: l.planId, memberIds, items: planItems, dismissedIds, facts })
     if (add.length === 0 && remove.length === 0) continue
     await changePlanItems(
       l.planId,
-      { add, remove },
+      { add: add.map((a): ItemAdd => ({ ...a, addedVia: 'project' })), remove },
       {
         kind: 'project',
         automatic: true,
@@ -608,6 +572,38 @@ export async function syncLinkedProjectPlans(opts: { projectIds?: number[] } = {
       }
     )
   }
+}
+
+/**
+ * Call right before setting a plan's `project_id`: charges that joined through
+ * an earlier link to another project become 'manual' (see `itemsToDetach`), so
+ * linking never makes the sweep drop them. Returns how many were detached.
+ */
+export async function detachForeignProjectItems(planId: number, projectId: number): Promise<number> {
+  const [items, members] = await Promise.all([
+    db
+      .select({ id: paymentPlanItems.id, transactionId: paymentPlanItems.transactionId, addedVia: paymentPlanItems.addedVia })
+      .from(paymentPlanItems)
+      .where(and(eq(paymentPlanItems.planId, planId), eq(paymentPlanItems.addedVia, 'project'))),
+    db
+      .select({ txnId: projectTransactions.transactionId })
+      .from(projectTransactions)
+      .where(
+        and(
+          eq(projectTransactions.projectId, projectId),
+          eq(projectTransactions.dismissed, false),
+          eq(projectTransactions.needsReview, false)
+        )
+      ),
+  ])
+  const ids = itemsToDetach(items, members.map((m) => m.txnId))
+  if (ids.length === 0) return 0
+  const rows = await db
+    .update(paymentPlanItems)
+    .set({ addedVia: 'manual' })
+    .where(and(eq(paymentPlanItems.planId, planId), inArray(paymentPlanItems.id, ids), eq(paymentPlanItems.addedVia, 'project')))
+    .returning({ id: paymentPlanItems.id })
+  return rows.length
 }
 
 export type RefundCandidate = {

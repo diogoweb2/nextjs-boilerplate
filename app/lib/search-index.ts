@@ -156,7 +156,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   // ── Manage ──────────────────────────────────────────────────────────────
   { label: 'Categories', page: 'Manage › Categories', href: '/manage', keywords: ['edit', 'colors', 'buckets', 'kind'] },
   { label: 'Merchants', page: 'Manage › Merchants', href: '/manage/merchants', keywords: ['rules', 'merge', 'rename', 'learning'] },
-  { label: 'Projects', page: 'Manage › Projects', href: '/manage/projects', keywords: ['trip', 'reno', 'group', 'overlay'] },
+  { label: 'Projects', page: 'Manage › Projects', href: '/manage/projects', keywords: ['trip', 'reno', 'group', 'overlay', 'spread this trip over months', 'payment plan', 'in payment plan'] },
   { label: 'Notifications', page: 'Manage › Notifications', href: '/manage/notifications#notifications', keywords: ['push', 'digest', 'alerts'] },
   { label: 'Feedback tracker', page: 'Manage › Feedback', href: '/manage/feedback', keywords: ['bugs', 'ideas', 'todo'] },
   { label: 'Appearance', page: 'Manage › Appearance', href: '/manage/appearance#appearance', keywords: ['theme', 'dark', 'light', 'mode', 'system', 'dark mode'] },

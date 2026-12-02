@@ -21,6 +21,7 @@ import {
 import { type AutoFill } from '@/db/schema'
 import { formatCurrency, formatLongDate } from '@/app/lib/format'
 import { Card } from '@/app/components/AppShell'
+import { PaymentPlanDialog, type PlanDialogDone } from '@/app/components/PaymentPlanDialog'
 
 export function ProjectDetailView({
   detail,
@@ -42,6 +43,9 @@ export function ProjectDetailView({
   const [pending, startTransition] = useTransition()
   const [editing, setEditing] = useState(false)
   const [refreshResult, setRefreshResult] = useState<{ added: number; review: number } | null>(null)
+  // "Spread this trip over months" (§29): the plan dialog, and its confirmation.
+  const [planOpen, setPlanOpen] = useState(false)
+  const [planDone, setPlanDone] = useState<PlanDialogDone | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const refresh = () => router.refresh()
@@ -85,30 +89,101 @@ export function ProjectDetailView({
           ? 'both cards'
           : null
 
+  // The plan entry point sits next to Edit; on a phone it drops to its own
+  // full-width row under the header (order-last + w-full) so nothing squeezes.
+  const planEntryClass =
+    'order-last inline-flex w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--accent)_40%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))] px-3 py-1.5 text-sm font-medium text-[var(--foreground)] transition-colors hover:border-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40 sm:order-none sm:w-auto'
+  const linkedPlan = linkedPlans[0] ?? null
+
   return (
     <div className={`flex flex-col gap-4 ${pending ? 'opacity-70 transition-opacity' : ''}`}>
-      <div className="flex items-center justify-between">
-        <Link href="/manage/projects" className="text-sm text-[var(--muted)] hover:text-[var(--foreground)]">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link href="/manage/projects" className="mr-auto text-sm text-[var(--muted)] hover:text-[var(--foreground)]">
           ← Projects
         </Link>
-        <div className="flex items-center gap-2">
-          {detail.autoFill && detail.startDate && detail.endDate && (
-            <button
-              onClick={handleRefreshAutoFill}
-              disabled={pending}
-              className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--muted)] hover:text-[var(--foreground)] disabled:opacity-40"
-            >
-              Refresh auto-fill
-            </button>
-          )}
+        {detail.autoFill && detail.startDate && detail.endDate && (
           <button
-            onClick={() => setEditing((v) => !v)}
-            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--muted)] hover:text-[var(--foreground)]"
+            onClick={handleRefreshAutoFill}
+            disabled={pending}
+            className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--muted)] hover:text-[var(--foreground)] disabled:opacity-40"
           >
-            {editing ? 'Done' : 'Edit'}
+            Refresh auto-fill
+          </button>
+        )}
+        {linkedPlan ? (
+          <Link
+            href={`/plans/${linkedPlan.id}`}
+            className={planEntryClass}
+            title="Charges added to this project join the plan automatically"
+          >
+            <span aria-hidden="true">💳</span>
+            <span className="truncate">
+              In payment plan:{' '}
+              <span className="font-semibold">
+                {linkedPlan.emoji} {linkedPlan.name}
+              </span>
+            </span>
+            {linkedPlans.length > 1 && (
+              <span className="shrink-0 text-xs text-[var(--muted)]">+{linkedPlans.length - 1} more</span>
+            )}
+            <span aria-hidden="true" className="shrink-0 text-[var(--muted)]">
+              →
+            </span>
+          </Link>
+        ) : (
+          detail.members.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPlanOpen(true)}
+              disabled={pending}
+              className={planEntryClass}
+              aria-haspopup="dialog"
+            >
+              <span aria-hidden="true">💳</span>
+              Spread this trip over months
+            </button>
+          )
+        )}
+        <button
+          onClick={() => setEditing((v) => !v)}
+          className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--muted)] hover:text-[var(--foreground)]"
+        >
+          {editing ? 'Done' : 'Edit'}
+        </button>
+      </div>
+
+      {planDone && (
+        <div
+          role="status"
+          className="animate-in flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[color-mix(in_srgb,var(--accent)_40%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))] px-4 py-2.5 text-sm"
+        >
+          <span>
+            ✓ {planDone.created ? 'Created' : 'Added to'} <strong>{planDone.planName}</strong>. {planDone.message}
+          </span>
+          <Link href={`/plans/${planDone.planId}`} className="font-medium text-[var(--accent)] hover:underline">
+            View plan →
+          </Link>
+          <button
+            onClick={() => setPlanDone(null)}
+            aria-label="Dismiss"
+            className="ml-auto text-xs text-[var(--muted)] hover:text-[var(--foreground)]"
+          >
+            ✕
           </button>
         </div>
-      </div>
+      )}
+
+      {planOpen && (
+        <PaymentPlanDialog
+          project={{ id: detail.id, name: detail.name, emoji: detail.emoji, memberCount: detail.members.length }}
+          onClose={() => setPlanOpen(false)}
+          onDone={(r) => {
+            setPlanOpen(false)
+            setPlanDone(r)
+            router.refresh()
+          }}
+        />
+      )}
 
       {/* Refresh result banner */}
       {refreshResult && (
@@ -264,7 +339,7 @@ export function ProjectDetailView({
         >
           <p className="mb-3 text-xs text-[var(--muted)]">
             These look like recurring bills rather than trip expenses. Add the ones that
-            belong, dismiss the ones that don't — dismissed rows won't reappear.
+            belong, dismiss the ones that don’t — dismissed rows won’t reappear.
           </p>
           <div className="card divide-y divide-[var(--border)] overflow-hidden">
             {autoFillReviews.map((t) => (
@@ -303,9 +378,9 @@ export function ProjectDetailView({
           }
         >
           <p className="mb-3 text-xs text-[var(--muted)]">
-            In the project's dates but we can't tell if they were abroad (Amex / bank
+            In the project’s dates but we can’t tell if they were abroad (Amex / bank
             rows carry no country). Add the ones that belong, dismiss the rest — dismissed
-            rows won't show up here again.
+            rows won’t show up here again.
           </p>
           <div className="card divide-y divide-[var(--border)] overflow-hidden">
             {candidates.map((t) => (
@@ -337,7 +412,7 @@ export function ProjectDetailView({
             <Link href="/transactions" className="text-[var(--accent)] underline">
               Activity page
             </Link>{' '}
-            (select rows → "Add to project").
+            (select rows → “Add to project”).
           </p>
         ) : (
           <div className="card divide-y divide-[var(--border)] overflow-hidden">

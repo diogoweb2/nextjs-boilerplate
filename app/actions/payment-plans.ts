@@ -30,6 +30,7 @@ import {
   median,
   monthLabel,
   money,
+  planProjectSpread,
   round2,
   ymIndex,
   type PlanEntry,
@@ -46,6 +47,7 @@ import {
   computeMoved,
   currentPlanMonth,
   describeItems,
+  detachForeignProjectItems,
   findRefundMatches,
   freezePlan,
   ineligibleReason,
@@ -58,6 +60,7 @@ import {
   touchPlan,
   type ItemAdd,
   type RefundCandidate,
+  type TxnFacts,
 } from '@/app/lib/payment-plans-store'
 import { loadGoalPickerItems, spendFromGoal, undoGoalPayment, type GoalPickerItem } from '@/app/actions/goals'
 
@@ -486,6 +489,8 @@ export type DialogTxn = {
   /** What the plan would spread (charge − goal coverage; refunds negative). */
   moved: number
   categoryId: number | null
+  categoryName: string
+  categoryColor: string
   /** null = can join; otherwise why not. */
   blocked: string | null
   planId: number | null
@@ -514,23 +519,55 @@ export type PlanDialogContext = {
  * planned doesn't inflate "a typical month".
  */
 export async function loadPlanDialogContext(txnIds: number[]): Promise<PlanDialogContext> {
+  if (await isDemoSession()) return emptyDialogContext()
+  return buildPlanDialogContext([...new Set(txnIds)].filter((n) => Number.isInteger(n) && n > 0).slice(0, 500))
+}
+
+/**
+ * The same context for "Spread this trip over months" on a project page: every
+ * member of the project (no cap — the owner unticks what stays out, and the
+ * server dismisses exactly the unticked ones). The suggestion leaves the whole
+ * project out of "a typical month", since the trip is what's atypical.
+ */
+export async function loadProjectPlanDialogContext(projectId: number): Promise<PlanDialogContext> {
+  if (await isDemoSession()) return emptyDialogContext()
+  return buildPlanDialogContext(await loadProjectMemberIds(projectId))
+}
+
+function emptyDialogContext(): PlanDialogContext {
+  const curMonth = currentPlanMonth()
+  return {
+    curMonth,
+    defaultStartMonth: addMonthsYm(curMonth, 1),
+    txns: [],
+    plans: [],
+    planStates: [],
+    goals: [],
+    categories: [],
+    defaultCategoryId: null,
+    suggestion: { expectedIncome: 0, typicalSpend: 0, monthsSampled: 0, otherPlansMonthly: 0 },
+  }
+}
+
+/** A project's confirmed members (not dismissed, not waiting for review) — what its total counts. */
+async function loadProjectMemberIds(projectId: number): Promise<number[]> {
+  if (!Number.isInteger(projectId) || projectId <= 0) return []
+  const rows = await db
+    .select({ txnId: projectTransactions.transactionId })
+    .from(projectTransactions)
+    .where(
+      and(
+        eq(projectTransactions.projectId, projectId),
+        eq(projectTransactions.dismissed, false),
+        eq(projectTransactions.needsReview, false)
+      )
+    )
+  return rows.map((r) => r.txnId)
+}
+
+async function buildPlanDialogContext(ids: number[]): Promise<PlanDialogContext> {
   const curMonth = currentPlanMonth()
   const defaultStartMonth = addMonthsYm(curMonth, 1)
-  const emptySuggestion: SuggestionContext = { expectedIncome: 0, typicalSpend: 0, monthsSampled: 0, otherPlansMonthly: 0 }
-  if (await isDemoSession()) {
-    return {
-      curMonth,
-      defaultStartMonth,
-      txns: [],
-      plans: [],
-      planStates: [],
-      goals: [],
-      categories: [],
-      defaultCategoryId: null,
-      suggestion: emptySuggestion,
-    }
-  }
-  const ids = [...new Set(txnIds)].filter((n) => Number.isInteger(n) && n > 0).slice(0, 500)
   const [facts, { plans }, goalItems, catRows, flows, ledger] = await Promise.all([
     loadTxnFacts(ids),
     loadPaymentPlans(),
@@ -543,6 +580,7 @@ export async function loadPlanDialogContext(txnIds: number[]): Promise<PlanDialo
     loadPlanLedger(),
   ])
   const planName = new Map(plans.map((p) => [p.id, p.name]))
+  const catById = new Map(catRows.map((c) => [c.id, c]))
   const txns: DialogTxn[] = ids
     .map((id) => facts.get(id))
     .filter((f): f is NonNullable<typeof f> => !!f)
@@ -554,6 +592,8 @@ export async function loadPlanDialogContext(txnIds: number[]): Promise<PlanDialo
       goalPaid: f.goalPaid,
       moved: computeMoved(f.amount, f.goalPaid),
       categoryId: f.categoryId,
+      categoryName: (f.categoryId != null ? catById.get(f.categoryId)?.name : null) ?? NO_CAT.name,
+      categoryColor: (f.categoryId != null ? catById.get(f.categoryId)?.color : null) ?? NO_CAT.color,
       blocked: ineligibleReason(f, null),
       planId: f.planId,
       planName: f.planId != null ? (planName.get(f.planId) ?? null) : null,
@@ -822,103 +862,229 @@ export type CreatePlanInput = {
   covered?: { goalId: number; amount: number } | null
 }
 
-export async function createPaymentPlan(input: CreatePlanInput): Promise<ActionResult<{ id: number }>> {
-  const denied = await guard()
-  if (denied) return { ok: false, error: denied }
-  const name = cleanName(input.name)
-  if (!name) return { ok: false, error: 'Give the plan a name.' }
-  const cur = currentPlanMonth()
-  if (!isYm(input.startMonth)) return { ok: false, error: 'Pick a start month.' }
-  if (input.startMonth < cur)
-    return { ok: false, error: `Payments can start in ${monthLabel(cur)} at the earliest — earlier months are already closed.` }
-  const t = validTerms(input.mode, input.monthlyAmount, input.endMonth, input.startMonth, input.startMonth)
-  if ('error' in t) return { ok: false, error: t.error }
+/** A new plan's own fields, checked — everything but its charges. */
+type PlanFields = {
+  name: string
+  emoji: string
+  categoryId: number | null
+  terms: Pick<PlanTerms, 'mode' | 'monthlyAmount' | 'endMonth'>
+  startMonth: string
+  suggestionNote: string | null
+  cur: string
+}
 
-  let facts = await loadTxnFacts(input.transactionIds)
-  const eligible = [...facts.values()].filter((f) => !ineligibleReason(f, null))
-  if (eligible.length === 0) return { ok: false, error: 'None of the selected rows can go in a plan.' }
-  if (eligible.reduce((s, f) => s + f.amount, 0) <= 0)
-    return { ok: false, error: 'The selected rows add up to $0 or less — nothing to spread.' }
+async function checkPlanFields(input: Omit<CreatePlanInput, 'transactionIds'>): Promise<PlanFields | { error: string }> {
+  const name = cleanName(input.name)
+  if (!name) return { error: 'Give the plan a name.' }
+  const cur = currentPlanMonth()
+  if (!isYm(input.startMonth)) return { error: 'Pick a start month.' }
+  if (input.startMonth < cur)
+    return { error: `Payments can start in ${monthLabel(cur)} at the earliest — earlier months are already closed.` }
+  const t = validTerms(input.mode, input.monthlyAmount, input.endMonth, input.startMonth, input.startMonth)
+  if ('error' in t) return { error: t.error }
   let categoryId: number | null = null
   if (input.categoryId != null) {
     const [c] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, input.categoryId)).limit(1)
     categoryId = c?.id ?? null
   }
+  return {
+    name,
+    emoji: input.emoji?.trim().slice(0, 8) || '💳',
+    categoryId,
+    terms: t.terms,
+    startMonth: input.startMonth,
+    suggestionNote: input.suggestionNote?.trim().slice(0, 400) || null,
+    cur,
+  }
+}
+
+type InsertedPlan = {
+  planId: number
+  count: number
+  chargesTotal: number
+  spread: number
+  covered: number
+  goalName: string | null
+  /** "$5,000 spread as $500/mo from Jan 2027 to Oct 2027 (10 months)". */
+  termsText: string
+}
+
+/** Biggest first, so "Air Canada and 41 more" names the charge that matters. */
+function biggestFirst(facts: TxnFacts[]): TxnFacts[] {
+  return [...facts].sort((a, b) => b.amount - a.amount || a.id - b.id)
+}
+
+/**
+ * Create a plan holding `eligible` (charges already checked to be able to
+ * join): goal coverage first — once the plan exists, so its goal payments carry
+ * the plan id — then the items. The plan is created UNLINKED: a caller that
+ * links a project does so only after writing its dismissals, so a sweep running
+ * in between can't pull the unticked members in.
+ */
+async function insertPlan(
+  f: PlanFields,
+  eligible: TxnFacts[],
+  cover: { goalId: number; amount: number } | null | undefined,
+  addedVia: 'manual' | 'project'
+): Promise<{ error: string } | InsertedPlan> {
+  if (eligible.length === 0) return { error: 'None of the selected rows can go in a plan.' }
+  if (eligible.reduce((s, x) => s + x.amount, 0) <= 0)
+    return { error: 'The selected rows add up to $0 or less — nothing to spread.' }
 
   // Check the spread before touching anything: goal coverage can't leave $0.
-  const wantCover = input.covered && input.covered.amount > 0 ? input.covered : null
+  const wantCover = cover && cover.amount > 0 ? cover : null
   const expectedCover = wantCover ? await coverableAmount(wantCover.goalId, wantCover.amount, eligible) : 0
-  const movedBefore = round2(eligible.reduce((s, f) => s + computeMoved(f.amount, f.goalPaid), 0))
+  const movedBefore = round2(eligible.reduce((s, x) => s + computeMoved(x.amount, x.goalPaid), 0))
   if (round2(movedBefore - expectedCover) <= 0) {
-    return { ok: false, error: 'After the goal coverage there is nothing left to spread — the goal paid for all of it.' }
+    return { error: 'After the goal coverage there is nothing left to spread — the goal paid for all of it.' }
   }
 
   const [plan] = await db
     .insert(paymentPlans)
     .values({
-      name,
-      emoji: input.emoji?.trim().slice(0, 8) || '💳',
-      categoryId,
-      mode: t.terms.mode,
-      monthlyAmount: t.terms.monthlyAmount != null ? t.terms.monthlyAmount.toFixed(2) : null,
-      endMonth: t.terms.endMonth,
-      startMonth: input.startMonth,
-      suggestionNote: input.suggestionNote?.trim().slice(0, 400) || null,
+      name: f.name,
+      emoji: f.emoji,
+      categoryId: f.categoryId,
+      mode: f.terms.mode,
+      monthlyAmount: f.terms.monthlyAmount != null ? f.terms.monthlyAmount.toFixed(2) : null,
+      endMonth: f.terms.endMonth,
+      startMonth: f.startMonth,
+      suggestionNote: f.suggestionNote,
     })
     .returning({ id: paymentPlans.id })
 
   // Coverage after the plan exists, so its goal payments carry the plan id.
+  let facts = new Map(eligible.map((x) => [x.id, x]))
   let covered = 0
   if (wantCover && expectedCover > 0) {
-    covered = await coverWithGoal(plan.id, name, wantCover.goalId, wantCover.amount, eligible)
-    facts = await loadTxnFacts(eligible.map((f) => f.id))
+    covered = await coverWithGoal(plan.id, f.name, wantCover.goalId, wantCover.amount, eligible)
+    facts = await loadTxnFacts(eligible.map((x) => x.id))
   }
-  const items = eligible.map((e) => {
-    const f = facts.get(e.id)!
-    return { transactionId: f.id, movedAmount: computeMoved(f.amount, f.goalPaid), label: f.merchantName }
-  })
   const inserted = await db
     .insert(paymentPlanItems)
     .values(
-      items.map((i) => ({
-        planId: plan.id,
-        transactionId: i.transactionId,
-        movedAmount: i.movedAmount.toFixed(2),
-        label: i.label.slice(0, 120),
-        addedVia: 'manual' as const,
-      }))
+      biggestFirst(eligible).map((e) => {
+        const x = facts.get(e.id) ?? e
+        return {
+          planId: plan.id,
+          transactionId: x.id,
+          movedAmount: computeMoved(x.amount, x.goalPaid).toFixed(2),
+          label: x.merchantName.slice(0, 120),
+          addedVia,
+        }
+      })
     )
     .onConflictDoNothing()
     .returning({ moved: paymentPlanItems.movedAmount })
   if (inserted.length === 0) {
     await db.delete(paymentPlans).where(eq(paymentPlans.id, plan.id))
-    await undoPlanCoverage(plan.id, eligible.map((f) => f.id))
-    return { ok: false, error: 'Those charges were just added to another plan.' }
+    await undoPlanCoverage(plan.id, eligible.map((x) => x.id))
+    return { error: 'Those charges were just added to another plan.' }
   }
 
   const spread = round2(inserted.reduce((s, r) => s + Number(r.moved), 0))
-  const schedule = computeSchedule(
-    spread,
-    { ...t.terms, startMonth: input.startMonth, pausedAfter: null },
-    [],
-    cur,
-    { hasItems: true }
-  )
-  const chargesTotal = round2(eligible.reduce((s, f) => s + f.amount, 0))
-  const goalName = covered > 0 ? (await loadGoalPickerItems()).find((g) => g.id === input.covered!.goalId)?.name : null
-  const terms =
-    schedule.months.length === 0
-      ? 'nothing left to spread'
-      : `${money(spread)} spread as ${money(schedule.regularPayment ?? 0)}/mo from ${monthLabel(schedule.months[0].month)} to ${monthLabel(schedule.endMonth ?? schedule.months[0].month)} (${schedule.months.length} month${schedule.months.length === 1 ? '' : 's'})`
-  await recordEvent(plan.id, {
-    kind: 'created',
-    message:
-      `Created with ${inserted.length} charge${inserted.length === 1 ? '' : 's'} (${money(chargesTotal)})` +
-      (covered > 0 ? `, ${money(covered)} covered by ${goalName ?? 'a goal'}` : '') +
-      ` — ${terms}.`,
+  const schedule = computeSchedule(spread, { ...f.terms, startMonth: f.startMonth, pausedAfter: null }, [], f.cur, {
+    hasItems: true,
   })
-  revalidatePlans(plan.id)
-  return { ok: true, data: { id: plan.id } }
+  const goalName =
+    covered > 0 && wantCover ? ((await loadGoalPickerItems()).find((g) => g.id === wantCover.goalId)?.name ?? null) : null
+  return {
+    planId: plan.id,
+    count: inserted.length,
+    chargesTotal: round2(eligible.reduce((s, x) => s + x.amount, 0)),
+    spread,
+    covered,
+    goalName,
+    termsText:
+      schedule.months.length === 0
+        ? 'nothing left to spread'
+        : `${money(spread)} spread as ${money(schedule.regularPayment ?? 0)}/mo from ${monthLabel(schedule.months[0].month)} to ${monthLabel(schedule.endMonth ?? schedule.months[0].month)} (${schedule.months.length} month${schedule.months.length === 1 ? '' : 's'})`,
+  }
+}
+
+function createdMessage(r: InsertedPlan, projectName?: string): string {
+  return (
+    `Created${projectName ? ` from project ${projectName}` : ''} with ${r.count} charge${r.count === 1 ? '' : 's'} (${money(r.chargesTotal)})` +
+    (r.covered > 0 ? `, ${money(r.covered)} covered by ${r.goalName ?? 'a goal'}` : '') +
+    ` — ${r.termsText}.`
+  )
+}
+
+export async function createPaymentPlan(input: CreatePlanInput): Promise<ActionResult<{ id: number }>> {
+  const denied = await guard()
+  if (denied) return { ok: false, error: denied }
+  const f = await checkPlanFields(input)
+  if ('error' in f) return { ok: false, error: f.error }
+  const facts = await loadTxnFacts(input.transactionIds)
+  const eligible = [...facts.values()].filter((x) => !ineligibleReason(x, null))
+  const res = await insertPlan(f, eligible, input.covered, 'manual')
+  if ('error' in res) return { ok: false, error: res.error }
+  await recordEvent(res.planId, { kind: 'created', message: createdMessage(res) })
+  revalidatePlans(res.planId)
+  return { ok: true, data: { id: res.planId } }
+}
+
+async function loadProjectRow(projectId: number): Promise<{ id: number; name: string } | null> {
+  if (!Number.isInteger(projectId) || projectId <= 0) return null
+  const [p] = await db.select({ id: projects.id, name: projects.name }).from(projects).where(eq(projects.id, projectId)).limit(1)
+  return p ?? null
+}
+
+/** "Not part of this plan": the members the owner unticked never join through the link. */
+async function dismissFromPlan(planId: number, txnIds: number[]): Promise<void> {
+  if (txnIds.length === 0) return
+  await db
+    .insert(paymentPlanDismissals)
+    .values(txnIds.map((transactionId) => ({ planId, transactionId })))
+    .onConflictDoNothing()
+}
+
+/** Link the project — always AFTER `dismissFromPlan`, so a concurrent sweep can't add the unticked members. */
+async function linkProjectToPlan(planId: number, project: { id: number; name: string }, leftOut: number): Promise<void> {
+  await detachForeignProjectItems(planId, project.id)
+  await db.update(paymentPlans).set({ projectId: project.id, updatedAt: new Date() }).where(eq(paymentPlans.id, planId))
+  const one = leftOut === 1
+  await recordEvent(planId, {
+    kind: 'linked',
+    message:
+      `Linked to project ${project.name} — anything added to it from now on joins this plan automatically.` +
+      (leftOut > 0
+        ? ` The ${leftOut} charge${one ? '' : 's'} left out stay${one ? 's' : ''} in ${one ? 'its' : 'their'} month${one ? '' : 's'}.`
+        : ''),
+  })
+}
+
+export type ProjectPlanInput = Omit<CreatePlanInput, 'transactionIds'> & {
+  projectId: number
+  /** Members the owner unticked: they stay in their months and never join (dismissed). */
+  excludeTransactionIds: number[]
+}
+
+/**
+ * "Spread this trip over months" (project page, §29): a new plan holding every
+ * eligible member of the project except the ones the owner unticked, linked to
+ * the project so later additions join it by themselves. Unticked members are
+ * remembered as "not part of this plan" so the link never pulls them in;
+ * members in another plan (or that can't join at all) are left alone.
+ */
+export async function createProjectPaymentPlan(input: ProjectPlanInput): Promise<ActionResult<{ id: number }>> {
+  const denied = await guard()
+  if (denied) return { ok: false, error: denied }
+  const f = await checkPlanFields(input)
+  if ('error' in f) return { ok: false, error: f.error }
+  const project = await loadProjectRow(input.projectId)
+  if (!project) return { ok: false, error: 'That project no longer exists.' }
+  const members = await loadTxnFacts(await loadProjectMemberIds(project.id))
+  const pick = planProjectSpread([...members.values()], input.excludeTransactionIds ?? [], null)
+  if (pick.join.length === 0) return { ok: false, error: 'Tick at least one charge to spread.' }
+  const res = await insertPlan(f, pick.join, input.covered, 'project')
+  if ('error' in res) return { ok: false, error: res.error }
+  await recordEvent(res.planId, { kind: 'created', message: createdMessage(res, project.name) })
+  await dismissFromPlan(res.planId, pick.dismiss)
+  await linkProjectToPlan(res.planId, project, pick.dismiss.length)
+  revalidatePlans(res.planId)
+  revalidatePath(`/projects/${project.id}`)
+  return { ok: true, data: { id: res.planId } }
 }
 
 export async function addToPaymentPlan(
@@ -949,6 +1115,73 @@ export async function addToPaymentPlan(
   revalidatePlans(planId)
   if (!res.applied) return { ok: false, error: 'Nothing was added — those charges are already in a plan.' }
   return { ok: true, message: res.message ?? undefined }
+}
+
+/**
+ * "Spread this trip over months" → Add to existing: the project's ticked
+ * members join an existing plan (same freeze-then-recalculate path as any
+ * addition, with its history sentence). A plan with no project gets linked to
+ * this one — unticked members dismissed first, exactly like a new plan. A plan
+ * that already follows another project keeps that link (a plan follows one
+ * project), so these charges join by hand and later ones don't follow.
+ */
+export async function addProjectToPaymentPlan(
+  planId: number,
+  projectId: number,
+  excludeTransactionIds: number[],
+  covered?: { goalId: number; amount: number } | null
+): Promise<ActionResult> {
+  const denied = await guard()
+  if (denied) return { ok: false, error: denied }
+  const [plan] = await db
+    .select({ id: paymentPlans.id, name: paymentPlans.name, projectId: paymentPlans.projectId })
+    .from(paymentPlans)
+    .where(eq(paymentPlans.id, planId))
+    .limit(1)
+  if (!plan) return { ok: false, error: 'That plan no longer exists.' }
+  const project = await loadProjectRow(projectId)
+  if (!project) return { ok: false, error: 'That project no longer exists.' }
+  const link = plan.projectId == null
+  const follows = link || plan.projectId === project.id
+
+  let facts = await loadTxnFacts(await loadProjectMemberIds(project.id))
+  const pick = planProjectSpread([...facts.values()], excludeTransactionIds ?? [], plan.id)
+  if (pick.join.length === 0 && !link) {
+    return { ok: false, error: 'Nothing to add — tick at least one charge that isn’t in a plan yet.' }
+  }
+  // Unticked members are dismissed before anything joins or links, so a sweep
+  // running meanwhile (the plan may already follow this project) can't add them.
+  if (follows) await dismissFromPlan(plan.id, pick.dismiss)
+  if (covered && covered.amount > 0 && pick.join.length) {
+    await coverWithGoal(plan.id, plan.name, covered.goalId, covered.amount, pick.join)
+    facts = await loadTxnFacts(pick.join.map((x) => x.id))
+  }
+  let message: string | null = null
+  if (pick.join.length) {
+    const add: ItemAdd[] = biggestFirst(pick.join).map((e) => {
+      const x = facts.get(e.id) ?? e
+      return {
+        transactionId: x.id,
+        movedAmount: computeMoved(x.amount, x.goalPaid),
+        label: x.merchantName,
+        addedVia: follows ? 'project' : 'manual',
+      }
+    })
+    const res = await changePlanItems(plan.id, { add }, {
+      kind: follows ? 'project' : 'added',
+      automatic: false,
+      reason: (a) => `${describeItems(a.added)} from project ${project.name} ${a.added.length === 1 ? 'was' : 'were'} added`,
+    })
+    if (!res.applied && !link) {
+      revalidatePlans(plan.id)
+      return { ok: false, error: 'Nothing was added — those charges are already in a plan.' }
+    }
+    message = res.message
+  }
+  if (link) await linkProjectToPlan(plan.id, project, pick.dismiss.length)
+  revalidatePlans(plan.id)
+  revalidatePath(`/projects/${project.id}`)
+  return { ok: true, message: message ?? undefined }
 }
 
 export async function removeFromPaymentPlan(planId: number, itemIds: number[]): Promise<ActionResult> {
@@ -1211,6 +1444,9 @@ export async function linkPaymentPlanProject(
   }
   const [project] = await db.select().from(projects).where(eq(projects.id, projectId)).limit(1)
   if (!project) return { ok: false, error: 'That project no longer exists.' }
+  // Charges that came in through an earlier link to another project stay (as
+  // hand-added) instead of being read as members that left this one.
+  await detachForeignProjectItems(planId, projectId)
   await db.update(paymentPlans).set({ projectId, updatedAt: new Date() }).where(eq(paymentPlans.id, planId))
   await recordEvent(planId, {
     kind: 'linked',
