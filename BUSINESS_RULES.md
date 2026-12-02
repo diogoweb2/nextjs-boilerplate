@@ -650,12 +650,23 @@ and every past month read as a red disaster even when it banked a surplus.
   of that month (same formula as `computeBudget`'s I). Discretionary goal = `B_m − unavoidable_m`.
   Net uses the trajectory basis (refunds netted), so it can differ by a few dollars from the Income
   report's net bar (which ignores refunds).
-- **Three independent answers, each coloured on its own:** **Surplus** (income − spend; green if
-  ≥ 0, red otherwise), **Year target** (net vs `neededNet`; green if met, **amber** if short but the
-  month was still positive, red only if it was a deficit; shows year-so-far before → after),
-  **Discretionary** (spent vs that month's goal, "ran out <date>" from the actual cumulative
-  crossing, top 3 categories; over-goal is amber if the month still had a surplus). The headline
-  face/sentence follows the same three tiers (😌 on track · 🙂 surplus but short · 😰 deficit).
+- **Lead with progress.** Headline = what the month did for the year plus the streak: "Nov moved
+  you $578 closer to $0, the 6th month in a row the year improved." `improvingStreak` counts
+  consecutive months **in that calendar year**, ending with the picked one, whose net was > 0. A
+  deficit month reads "Nov set the year back $X." Face: 😌 met the needed net · 🙂 improved but
+  short · 😰 deficit.
+- **Three cells, each coloured on its own:** **Surplus** (income − spend; green if ≥ 0, red
+  otherwise). **Year target**: the big number is the progress ("$578 closer", green when the year
+  net improved, red "further away" when it didn't). "Needed +$2,087 to stay on track · $1,508 to
+  go" is the small line, the chip says On track / Improving, not on track yet / Lost ground, then
+  "Year now −$3,595". No before→after delta: it always equals the month's net. **Discretionary**:
+  spent vs that month's goal, "ran out <date>" from the actual cumulative crossing, top 3
+  categories. Over-goal is amber if the month still had a surplus, red if it was a deficit.
+- **Category tiles** (the grid above the card): for a finished month each tile's bar measures the
+  category against **its own 12-month average** (`categoryAverages`: out-of-pocket spend over the
+  12 months before, divided by the months that have data), labelled "12-mo avg". Colours are
+  relative to normal: green ≤ 100%, amber ≤ 125%, red > 125%; text reads "$X above/below avg".
+  Today's budget goals made nearly every tile red on a past month.
 - No "new since last report" link: that list is always the last few days, not the picked month.
 
 ### "Current" period

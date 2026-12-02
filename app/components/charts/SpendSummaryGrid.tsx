@@ -11,6 +11,8 @@ export type CategoryCardData = {
   prevAmount: number
   color: string
   budget: number
+  /** What `budget` is: the budget goal, or (finished months) the 12-month average. */
+  budgetKind?: 'budget' | 'average'
   href: string
   reportHref: string
 }
@@ -57,6 +59,7 @@ export function SpendSummaryGrid({
           invertColors
           accent={c.color}
           budget={c.budget}
+          budgetKind={c.budgetKind}
           href={c.href}
           reportHref={c.reportHref}
         />

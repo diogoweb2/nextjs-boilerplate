@@ -24,7 +24,7 @@ import { loadAlertDismissals, loadRenewalDismissals } from '@/app/actions/subscr
 import { buildRenewalWarnings } from '@/app/lib/renewal-watch'
 import { RenewalWarningBanner } from '@/app/components/RenewalWarningBanner'
 import { parsePeriodParams } from '@/app/lib/params'
-import { computeBudget, computeMonthRecap, FIXED_CATEGORIES, type CategoryMeta } from '@/app/lib/budget'
+import { categoryAverages, computeBudget, computeMonthRecap, FIXED_CATEGORIES, type CategoryMeta } from '@/app/lib/budget'
 import { computeMonthBurndown, discretionaryByCategory, monthlyUnavoidable, unavoidableMerchantIds, type BurndownData } from '@/app/lib/projection'
 import { getBudgetSettings } from '@/app/actions/budget'
 import { loadProjectionRules } from '@/app/actions/projection'
@@ -428,6 +428,9 @@ export default async function Home({
   if (budget.hasData && burndownMonth) {
     burndown = computeMonthBurndown(allFlows, rules, burndownMonth, monthBudget, FIXED_CATEGORIES, todayIso)
   }
+  // Finished month: category tiles are measured against each category's own
+  // 12-month average, not today's budget goals (which nearly always read red).
+  const recapCategoryAvg = recap && burndownMonth ? categoryAverages(allFlows, burndownMonth) : null
   const recapTopCategories =
     recap && burndownMonth ? discretionaryByCategory(allFlows, rules, burndownMonth, FIXED_CATEGORIES).slice(0, 3) : []
   const newCharges =
@@ -640,7 +643,8 @@ export default async function Home({
               amount: c.amount,
               prevAmount: c.prevAmount,
               color: c.color,
-              budget: goalByName.get(c.name) ?? 0,
+              budget: recapCategoryAvg ? (recapCategoryAvg.get(c.name) ?? 0) : (goalByName.get(c.name) ?? 0),
+              budgetKind: recapCategoryAvg ? 'average' : 'budget',
               href: `/transactions?category=${encodeURIComponent(c.name)}${month ? `&month=${month}` : ''}`,
               reportHref: `/category?name=${encodeURIComponent(c.name)}`,
             }))}

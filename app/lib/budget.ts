@@ -697,6 +697,8 @@ export type MonthRecap = {
   targetNet: number
   /** The monthly cap B as it stood when this month began (not today's). */
   cap: number
+  /** Consecutive months this calendar year, ending with this one, whose net was > 0. */
+  improvingStreak: number
 }
 
 /**
@@ -715,6 +717,12 @@ export function computeMonthRecap(all: EnrichedTxn[], ym: string, targetNet: num
   const income = round2(incomeOver(all, thisMonth, () => true))
   const spend = round2(spendOver(all, thisMonth))
   const net = round2(income - spend)
+  let improvingStreak = 0
+  for (let m = ym; m.slice(0, 4) === year; m = addMonths(m, -1)) {
+    const one = new Set([m])
+    if (incomeOver(all, one, () => true) - spendOver(all, one) <= 0) break
+    improvingStreak++
+  }
   return {
     ym,
     income,
@@ -725,5 +733,28 @@ export function computeMonthRecap(all: EnrichedTxn[], ym: string, targetNet: num
     ytdAfter: round2(ytdBefore + net),
     targetNet,
     cap: round2(expectedIncome(all, ym) + (ytdBefore - targetNet) / monthsRemaining),
+    improvingStreak,
   }
+}
+
+/**
+ * Each category's average monthly out-of-pocket spend over the `n` months before
+ * `ym` — the yardstick for a finished month's category tiles (§Month recap).
+ * Divides by the months that actually have data, so a short history isn't
+ * diluted by empty months.
+ */
+export function categoryAverages(all: EnrichedTxn[], ym: string, n = 12): Map<string, number> {
+  const window = new Set(Array.from({ length: n }, (_, i) => addMonths(ym, -(i + 1))))
+  const present = new Set<string>()
+  const cats = new Set<string>()
+  for (const t of all) {
+    const m = monthKey(t.txnDate)
+    if (!window.has(m)) continue
+    present.add(m)
+    if (t.flow === 'expense') cats.add(t.categoryName)
+  }
+  const out = new Map<string, number>()
+  if (present.size === 0) return out
+  for (const c of cats) out.set(c, round2(netSpendOver(all, present, c) / present.size))
+  return out
 }

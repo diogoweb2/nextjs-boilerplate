@@ -12,6 +12,7 @@ export function StatCard({
   href,
   accent,
   budget,
+  budgetKind = 'budget',
   reportHref,
   hero = false,
   compact = false,
@@ -33,6 +34,12 @@ export function StatCard({
    * progress bar + "Budget" usage label render at the bottom of the tile.
    */
   budget?: number
+  /**
+   * `average`: `budget` is the category's own 12-month average (finished months).
+   * Then the bar is labelled "12-mo avg" and the colours are relative to normal:
+   * green at or below average, amber up to 25% above, red beyond.
+   */
+  budgetKind?: 'budget' | 'average'
   /**
    * When set, shows a small bar-chart icon in the label row linking to a history
    * report. Uses a full-coverage invisible link for `href` so the two anchors
@@ -131,7 +138,14 @@ export function StatCard({
   // Budget progress: green under 85%, amber up to 100%, red over budget.
   const showBudget = budget !== undefined && budget > 0 && current !== undefined
   const ratio = showBudget ? current / budget : 0
-  const barColor = ratio >= 1 ? 'var(--negative)' : ratio >= 0.85 ? 'var(--warning)' : 'var(--positive)'
+  const isAvg = budgetKind === 'average'
+  const barColor = isAvg
+    ? ratio > 1.25 ? 'var(--negative)' : ratio > 1 ? 'var(--warning)' : 'var(--positive)'
+    : ratio >= 1 ? 'var(--negative)' : ratio >= 0.85 ? 'var(--warning)' : 'var(--positive)'
+  const budgetTitle = isAvg ? '12-mo avg' : 'Budget'
+  const sheen = isAvg ? ratio > 1 : ratio >= 0.85
+  const overText = (amt: number) => (isAvg ? `${formatCurrency(amt)} above avg` : `${formatCurrency(amt)} over 💀`)
+  const leftText = (amt: number) => (isAvg ? `${formatCurrency(amt)} below avg` : `${formatCurrency(amt)} left`)
 
   const chartIcon = (
     <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" aria-hidden="true">
@@ -202,7 +216,7 @@ export function StatCard({
               {!compact && (
                 <div className="flex items-baseline justify-between">
                   <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
-                    Budget
+                    {budgetTitle}
                   </span>
                   <span className="text-[10px] font-semibold tabular-nums" style={{ color: barColor }}>
                     {Math.round(ratio * 100)}%
@@ -211,7 +225,7 @@ export function StatCard({
               )}
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
                 <div
-                  className={`h-full rounded-full transition-all ${ratio >= 0.85 ? 'bar-sheen' : ''}`}
+                  className={`h-full rounded-full transition-all ${sheen ? 'bar-sheen' : ''}`}
                   style={{ width: `${Math.min(100, ratio * 100)}%`, backgroundColor: barColor }}
                 />
               </div>
@@ -219,9 +233,9 @@ export function StatCard({
                 <div className="flex items-baseline justify-between text-[10px] tabular-nums text-[var(--muted)]">
                   <span>of {formatCurrency(budget)}</span>
                   {ratio < 1 ? (
-                    <span style={{ color: barColor }}>{formatCurrency(budget - current!)} left</span>
+                    <span style={{ color: barColor }}>{leftText(budget - current!)}</span>
                   ) : (
-                    <span style={{ color: barColor }}>{formatCurrency(current! - budget)} over 💀</span>
+                    <span style={{ color: barColor }}>{overText(current! - budget)}</span>
                   )}
                 </div>
               )}
@@ -259,7 +273,7 @@ export function StatCard({
         <div className="mt-2 flex flex-col gap-1.5">
           <div className="flex items-baseline justify-between">
             <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
-              Budget
+              {budgetTitle}
             </span>
             <span className="text-[10px] font-semibold tabular-nums" style={{ color: barColor }}>
               {Math.round(ratio * 100)}%
@@ -267,16 +281,16 @@ export function StatCard({
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
             <div
-              className={`h-full rounded-full transition-all ${ratio >= 0.85 ? 'bar-sheen' : ''}`}
+              className={`h-full rounded-full transition-all ${sheen ? 'bar-sheen' : ''}`}
               style={{ width: `${Math.min(100, ratio * 100)}%`, backgroundColor: barColor }}
             />
           </div>
           <div className="flex items-baseline justify-between text-[10px] tabular-nums text-[var(--muted)]">
             <span>of {formatCurrency(budget)}</span>
             {ratio < 1 ? (
-              <span style={{ color: barColor }}>{formatCurrency(budget - current!)} left</span>
+              <span style={{ color: barColor }}>{leftText(budget - current!)}</span>
             ) : (
-              <span style={{ color: barColor }}>{formatCurrency(current! - budget)} over 💀</span>
+              <span style={{ color: barColor }}>{overText(current! - budget)}</span>
             )}
           </div>
         </div>

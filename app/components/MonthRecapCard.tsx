@@ -6,7 +6,7 @@
  * own so one miss doesn't paint the whole month red:
  *
  *   · Surplus      — did we earn more than we spent?   (red only if we didn't)
- *   · Year target  — did we bank enough for Dec 31?    (amber if short but positive)
+ *   · Year target  — how much closer to Dec 31's target? (green if the year improved)
  *   · Discretionary— spent vs the goal in force that month, and what drove it
  *
  * The year target and discretionary goal use the plan as it stood that month
@@ -73,12 +73,16 @@ export function MonthRecapCard({
   // --- Surplus
   const surplusTone: Tone = recap.net >= 0 ? 'good' : 'bad'
 
-  // --- Year target
+  // --- Year target: lead with what the month did for the year (progress), and
+  // keep "what staying on track needed" as the small print.
   const metTarget = recap.net >= recap.neededNet
   const short = recap.neededNet - recap.net
-  const targetTone: Tone = metTarget ? 'good' : recap.net >= 0 ? 'warn' : 'bad'
-  const targetFrac = recap.neededNet <= 0 ? 1 : recap.net / recap.neededNet
-  const ytdDelta = recap.ytdAfter - recap.ytdBefore
+  const improved = recap.net > 0
+  const yearTone: Tone = improved ? 'good' : 'bad'
+  const aheadAlready = recap.ytdBefore >= recap.targetNet
+  const yearBig = improved
+    ? `${formatCurrencyCompact(recap.net)} ${aheadAlready ? 'further ahead' : 'closer'}`
+    : `${formatCurrencyCompact(-recap.net)} further away`
 
   // --- Discretionary
   const goal = data.budget
@@ -89,13 +93,17 @@ export function MonthRecapCard({
   const ranOutOn =
     over > 0 && ranOutIdx >= 0 ? formatShortDate(`${monthIso}-${String(ranOutIdx + 1).padStart(2, '0')}`) : null
 
-  // --- Headline
-  const face = metTarget ? '😌' : recap.net >= 0 ? '🙂' : '😰'
-  const verdict = metTarget
-    ? `${monthName} was on track for the year.`
-    : recap.net >= 0
-      ? `${monthName} ended with a surplus, just less than the year target needed.`
-      : `${monthName} spent more than it earned.`
+  // --- Headline: the month's effect on the year, plus the streak.
+  const nth = (n: number) => {
+    const v = n % 100
+    return `${n}${v >= 11 && v <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
+  }
+  const streak = recap.improvingStreak
+  const face = metTarget ? '😌' : improved ? '🙂' : '😰'
+  const verdict = improved
+    ? `${monthName} moved you ${formatCurrencyCompact(recap.net)} ${aheadAlready ? 'further past' : 'closer to'} ${formatCurrencyCompact(recap.targetNet)}` +
+      (streak >= 2 ? `, the ${nth(streak)} month in a row the year improved.` : '.')
+    : `${monthName} set the year back ${formatCurrencyCompact(-recap.net)}.`
 
   const cell = 'flex flex-col gap-3 rounded-lg border border-[var(--border)] p-4'
   const big = 'text-3xl font-bold tabular-nums'
@@ -133,23 +141,20 @@ export function MonthRecapCard({
           <div className="text-xs text-[var(--muted)]">
             Year target · {formatCurrencyCompact(recap.targetNet)} by Dec 31
           </div>
-          <div className={big} style={{ color: TONE[targetTone].color }}>
-            {metTarget ? 'On track' : `${formatCurrencyCompact(short)} short`}
+          <div className={big} style={{ color: TONE[yearTone].color }}>
+            {yearBig}
           </div>
           <div className="text-xs text-[var(--muted)]">
-            needed <span className="font-semibold text-[var(--foreground)]">{signed(recap.neededNet)}</span> this month ·
-            banked <span className="font-semibold text-[var(--foreground)]">{signed(recap.net)}</span>
+            needed <span className="font-semibold text-[var(--foreground)]">{signed(recap.neededNet)}</span> to stay on
+            track{!metTarget && <> · {formatCurrencyCompact(short)} to go</>}
           </div>
-          <Bar frac={targetFrac} tone={targetTone} />
-          <div className="mt-auto text-xs text-[var(--muted)]">
-            Year so far {signed(recap.ytdBefore)} →{' '}
-            <span className="font-semibold text-[var(--foreground)]">{signed(recap.ytdAfter)}</span>
-            {ytdDelta !== 0 && (
-              <span style={{ color: TONE[ytdDelta > 0 ? 'good' : 'bad'].color }}>
-                {' '}
-                ({ytdDelta > 0 ? '▲' : '▼'} {formatCurrencyCompact(Math.abs(ytdDelta))})
-              </span>
-            )}
+          <div className="mt-auto flex flex-col gap-1 text-xs text-[var(--muted)]">
+            <Chip tone={metTarget ? 'good' : improved ? 'warn' : 'bad'}>
+              {metTarget ? 'On track' : improved ? 'Improving, not on track yet' : 'Lost ground'}
+            </Chip>
+            <span>
+              Year now <span className="font-semibold text-[var(--foreground)]">{signed(recap.ytdAfter)}</span>
+            </span>
           </div>
         </div>
 
