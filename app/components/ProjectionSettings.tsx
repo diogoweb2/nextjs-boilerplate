@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Card, EmptyHint } from '@/app/components/AppShell'
@@ -63,9 +64,15 @@ export function ProjectionSettings({
             {unavoidable.lines.map((l) => (
               <li key={`${l.kind}-${l.label}`} className="flex items-center justify-between gap-3 py-2 text-sm">
                 <span className="flex items-center gap-2">
-                  <span className="font-medium">{l.label}</span>
+                  {l.kind === 'plan' && l.planId ? (
+                    <Link href={`/plans/${l.planId}`} className="font-medium hover:underline">
+                      {l.label}
+                    </Link>
+                  ) : (
+                    <span className="font-medium">{l.label}</span>
+                  )}
                   <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-[var(--muted)]">
-                    {l.kind}
+                    {l.kind === 'plan' ? 'payment plan' : l.kind}
                   </span>
                   {l.actual && <span className="text-[10px] text-[var(--positive)]">actual</span>}
                 </span>

@@ -16,7 +16,11 @@ import { PaceSummary } from '@/app/components/PaceSummary'
 import { MonthRecapCard } from '@/app/components/MonthRecapCard'
 import { PendingSurplusCard } from '@/app/components/PendingSurplusCard'
 import { computePendingSurplus } from '@/app/lib/surplus'
-import { loadAllFlows, buildOverview, availableMonths, anchorMonth, categoryCredits } from '@/app/lib/analytics'
+import { loadFlowViews, buildOverview, availableMonths, anchorMonth, categoryCredits } from '@/app/lib/analytics'
+import { runPaymentPlanSweep } from '@/app/lib/payment-plans-store'
+import { loadPaymentPlans, loadPlanNotices } from '@/app/actions/payment-plans'
+import { PlanNoticesBanner } from '@/app/components/PlanNoticesBanner'
+import { PlansOutstandingStrip } from '@/app/components/PlansOutstandingStrip'
 import { dataAnchorMonth, manualCloseOffer, torontoTodayIso } from '@/app/lib/anchor'
 import { ManualMonthCloseBanner } from '@/app/components/ManualMonthCloseBanner'
 import { buildInsights, type InsightCard as InsightCardData } from '@/app/lib/insights'
@@ -109,8 +113,11 @@ export default async function Home({
       .then((rows) => rows[0]?.sentAt?.toISOString() ?? null)
 
   const demo = await isDemoSession()
+  // Fold anything that changed outside a plan action into the payment plans
+  // before computing the month (§29). Cheap no-op without plans; never throws.
+  if (!demo) await runPaymentPlanSweep()
   const [
-    allFlows,
+    { flows: allFlows, raw: rawFlows },
     catRows,
     goalRows,
     settings,
@@ -126,7 +133,7 @@ export default async function Home({
     ? await (async () => {
         const d = await import('@/app/lib/demo-data')
         return [
-          d.demoAllFlows(),
+          await loadFlowViews(),
           d.demoCategoryRows(),
           d.demoBudgetGoalRows(),
           d.demoBudgetSettings(),
@@ -141,7 +148,9 @@ export default async function Home({
         ] as const
       })()
     : await Promise.all([
-        loadAllFlows(),
+        // `flows` = the budget view (payment plans applied, §29); `raw` = rows as
+        // imported, for the models of real card/bank movement below.
+        loadFlowViews(),
         db.select().from(categories),
         db.select().from(budgetGoals),
         getBudgetSettings(),
@@ -334,6 +343,9 @@ export default async function Home({
     (t) =>
       (t.categoryName === 'Other' || t.categoryName === 'Uncategorized') &&
       !t.categorizeDismissed &&
+      // Never a plan instalment (virtual row), nor a charge fully moved into a plan.
+      !t.plan &&
+      !(t.planned && t.amount === 0) &&
       exactMonth &&
       t.txnDate.slice(0, 7) === exactMonth
   ).map((t) => ({
@@ -463,13 +475,14 @@ export default async function Home({
   // plus a top-of-page reminder for bills expected within the next 2 days.
   const ccPayments = demo ? [] : await loadCcPaymentHistory()
   const ccExpected = demo ? null : await loadCcExpectedPayment()
+  // Real bills as posted (raw rows): a plan instalment is never a bill to pay.
   const billCalendar =
     budget.hasData && exactMonth
-      ? buildBillCalendar(allFlows, rules, exactMonth, FIXED_CATEGORIES, ccPayments, todayIso, ccExpected)
+      ? buildBillCalendar(rawFlows, rules, exactMonth, FIXED_CATEGORIES, ccPayments, todayIso, ccExpected)
       : null
   const billReminders = demo
     ? []
-    : buildBillReminders(allFlows, rules, FIXED_CATEGORIES, ccPayments, todayIso, await loadBillDismissals(), ccExpected)
+    : buildBillReminders(rawFlows, rules, FIXED_CATEGORIES, ccPayments, todayIso, await loadBillDismissals(), ccExpected)
 
   // Bills expected within the next 2 days feed the NotificationBell (§19) as
   // warning items, following the same acknowledge/badge logic as sync/backup.
@@ -501,7 +514,7 @@ export default async function Home({
   const renewalWarnings = demo
     ? []
     : buildRenewalWarnings(
-        allFlows,
+        rawFlows,
         new Date().toISOString().slice(0, 10),
         await loadRenewalDismissals()
       )
@@ -513,6 +526,13 @@ export default async function Home({
   const paceAlerts = showPaceModal ? computePaceAlerts(budget) : []
 
   const budgetInsights = buildBudgetInsights(budget, burndown)
+
+  // Payment plans (§29): what's already spent but not yet counted in the net,
+  // shown beside the net trajectory so the net never hides it.
+  const [{ plans: paymentPlanList, curMonth: planMonth }, planNotices] = await Promise.all([
+    loadPaymentPlans(),
+    loadPlanNotices(),
+  ])
   const allInsightCards = ov.hasData ? [...budgetInsights, ...statInsights, ...insights.cards] : []
 
   // Chequing balances render in the nav chrome (sidebar bottom / mobile More
@@ -580,6 +600,12 @@ export default async function Home({
       {dashboardProjects.length > 0 && (
         <div className="mb-5">
           <ProjectReminderBanner projects={dashboardProjects} />
+        </div>
+      )}
+
+      {planNotices.length > 0 && (
+        <div className="mb-5">
+          <PlanNoticesBanner notices={planNotices} />
         </div>
       )}
 
@@ -708,8 +734,9 @@ export default async function Home({
                 monthsRemaining={budget.monthsRemaining}
                 asOfDay={budget.anchorAsOfDay}
                 daysInMonth={budget.anchorDaysInMonth}
-                onTrack={budget.completedBaseline + budget.monthsRemaining * (budget.income - budget.categories.reduce((s, c) => s + (savedGoals.get(c.categoryId) ?? c.goal), 0)) >= budget.targetNet - 0.5}
+                onTrack={budget.completedBaseline + budget.monthsRemaining * (budget.income - budget.categories.reduce((s, c) => s + c.goal, 0)) >= budget.targetNet - 0.5}
                   />
+                  <PlansOutstandingStrip plans={paymentPlanList} curMonth={planMonth} />
                 </Card>
               </div>
               {/* Hidden once the prompt for this same month is up (its last day),
@@ -740,13 +767,14 @@ export default async function Home({
           <GoalsSummary goals={goalsSummary.goals} />
 
           {/* Cobalt points vs fee — the Rogers comparison lives on Accounts › Amex Cobalt */}
+          {/* Card rewards read what the cards were really charged (raw rows) */}
           <CobaltOverviewCard
-            cobalt={computeCobaltAnalysis(allFlows, cardRewardCtx, { onlyOnCard: true })}
+            cobalt={computeCobaltAnalysis(rawFlows, cardRewardCtx, { onlyOnCard: true })}
           />
 
           {/* Same idea for the Rogers Mastercard, priced on what it actually carries */}
           <RogersOverviewCard
-            rogers={cashbackFromSpend(computeRogersCardSpend(allFlows, cardRewardCtx))}
+            rogers={cashbackFromSpend(computeRogersCardSpend(rawFlows, cardRewardCtx))}
           />
 
           {/* Quick insights */}

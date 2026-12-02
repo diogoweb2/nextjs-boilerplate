@@ -15,6 +15,13 @@ import {
 import { requireAuth } from '@/app/lib/auth-guard'
 import { cardholderName, getPersonNames } from '@/app/lib/cardholders'
 import { isDemoSession } from '@/app/lib/demo'
+import { runPaymentPlanSweep } from '@/app/lib/payment-plans-store'
+
+/** A payment plan linked to this project picks up its new charges (§29). */
+async function syncPlansFor(projectId: number): Promise<void> {
+  await runPaymentPlanSweep({ projectIds: [projectId] })
+  revalidatePath('/plans')
+}
 
 const NO_CAT = { name: 'Uncategorized', color: '#94a3b8' }
 
@@ -633,6 +640,7 @@ export async function addTransactionsToProject(
       target: [projectTransactions.projectId, projectTransactions.transactionId],
       set: { dismissed: false, needsReview: false },
     })
+  await syncPlansFor(projectId)
   revalidatePath('/projects')
   revalidatePath(`/projects/${projectId}`)
   revalidatePath('/transactions')
@@ -676,6 +684,7 @@ export async function removeTransactionsFromProject(
       target: [projectTransactions.projectId, projectTransactions.transactionId],
       set: { dismissed: true, needsReview: false },
     })
+  await syncPlansFor(projectId)
   revalidatePath('/projects')
   revalidatePath(`/projects/${projectId}`)
   revalidatePath('/transactions')
@@ -698,6 +707,7 @@ export async function approveAutoFillReview(projectId: number, txnIds: number[])
         inArray(projectTransactions.transactionId, ids)
       )
     )
+  await syncPlansFor(projectId)
   revalidatePath('/projects')
   revalidatePath(`/projects/${projectId}`)
 }
@@ -766,6 +776,7 @@ async function _runProjectAutoFill(
   }))
 
   await db.insert(projectTransactions).values(toInsert).onConflictDoNothing()
+  await syncPlansFor(projectId)
 
   revalidatePath('/projects')
   revalidatePath(`/projects/${projectId}`)
@@ -805,6 +816,9 @@ export async function runAutoFillForAllProjects(): Promise<void> {
       )
     )
   for (const r of rows) await _runProjectAutoFill(r.id)
+  // After every ingest: linked-project charges, refunds on planned charges and
+  // any drift (an undone import, a re-flagged row) are folded into the plans.
+  await runPaymentPlanSweep()
 }
 
 /**

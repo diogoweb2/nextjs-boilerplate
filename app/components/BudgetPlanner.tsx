@@ -41,6 +41,15 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
   const mode = data.periodMode
   const avgOf = (c: BudgetData['categories'][number]) => (mode === 'year' ? c.avgYear : c.avg12)
 
+  // Payment-plan instalments (§29) ride on top of a category's goal as a locked
+  // floor. Goals are shown/edited as totals, but saved WITHOUT the instalments,
+  // so the floor disappears by itself when the plan ends.
+  const plannedById = new Map(data.categories.map((c) => [c.categoryId, c.planned]))
+  const toSaved = (categoryId: number, total: number) =>
+    Math.max(0, Math.round((total - (plannedById.get(categoryId) ?? 0)) * 100) / 100)
+  const toSavedMap = (goalsById: Record<number, number>) =>
+    Object.fromEntries(Object.entries(goalsById).map(([id, total]) => [id, toSaved(Number(id), total)]))
+
   // Live derived figures (pure arithmetic from local state).
   const goalList = data.categories.map((c) => goals[c.categoryId] ?? 0)
   const G = sum(goalList)
@@ -83,7 +92,7 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
     const newGoals = suggestionsMap()
     setGoals(newGoals)
     startTransition(async () => {
-      await saveAllGoals(newGoals)
+      await saveAllGoals(toSavedMap(newGoals))
       router.refresh()
     })
   }
@@ -99,7 +108,7 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
     setGoals(newGoals)
     setProposalOpen(false)
     startTransition(async () => {
-      await saveAllGoals(newGoals)
+      await saveAllGoals(toSavedMap(newGoals))
       router.refresh()
     })
   }
@@ -120,7 +129,7 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
     const goalsToApply = monthAdvanced ? suggestionsMap() : undefined
     if (goalsToApply) setAutoProposed(true)
     startTransition(async () => {
-      await commitMonthlyBudget(anchor, goalsToApply)
+      await commitMonthlyBudget(anchor, goalsToApply ? toSavedMap(goalsToApply) : undefined)
       router.refresh()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,7 +138,7 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
   // ── Persistence helpers ──
   const persistGoal = (categoryId: number, amount: number) =>
     startTransition(async () => {
-      await saveGoal(categoryId, amount)
+      await saveGoal(categoryId, toSaved(categoryId, amount))
       router.refresh()
     })
   const persistTarget = (amount: number) =>
@@ -430,6 +439,7 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
                 Math.ceil((Math.max(avg, c.currentMonthActual, c.suggestedGoal) * 2) / 50) * 50
               )
               const step = sliderMax > 2000 ? 50 : 10
+              const floor = c.planned
               const pct = goal > 0 ? c.currentMonthActual / goal : c.currentMonthActual > 0 ? 1.5 : 0
               const over = c.currentMonthActual > goal + 0.5
               return (
@@ -485,20 +495,24 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
-                      min={0}
-                      max={sliderMax}
+                      min={floor}
+                      max={Math.max(sliderMax, Math.ceil(floor))}
                       step={step}
                       value={goal}
-                      onChange={(e) => setGoals((g) => ({ ...g, [c.categoryId]: Number(e.target.value) }))}
+                      onChange={(e) =>
+                        setGoals((g) => ({ ...g, [c.categoryId]: Math.max(floor, Number(e.target.value)) }))
+                      }
                       onPointerUp={() => persistGoal(c.categoryId, goal)}
                       onKeyUp={() => persistGoal(c.categoryId, goal)}
                       className="w-full accent-[var(--accent)]"
                     />
                     <input
                       type="number"
-                      min={0}
+                      min={Math.ceil(floor)}
                       value={Math.round(goal)}
-                      onChange={(e) => setGoals((g) => ({ ...g, [c.categoryId]: Number(e.target.value) }))}
+                      onChange={(e) =>
+                        setGoals((g) => ({ ...g, [c.categoryId]: Math.max(floor, Number(e.target.value)) }))
+                      }
                       onBlur={() => persistGoal(c.categoryId, goal)}
                       className="w-20 rounded-lg border border-[var(--border)] bg-transparent px-2 py-1 text-right text-sm tabular-nums"
                     />
@@ -508,6 +522,15 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
                     {' · last month spent '}
                     {formatCurrency(c.lastMonthActual)}
                     {c.suggestedGoal !== goal && <> · suggested {formatCurrency(c.suggestedGoal)}</>}
+                    {c.planned > 0 && (
+                      <>
+                        {' · '}
+                        <Link href="/plans" className="text-[var(--accent)] hover:underline">
+                          incl. {formatCurrency(c.planned)} payment plan
+                        </Link>{' '}
+                        (fixed this month)
+                      </>
+                    )}
                   </span>
                 </li>
               )
@@ -538,9 +561,15 @@ export function BudgetPlanner({ data, autoPropose = true }: { data: BudgetData; 
             {data.unavoidable.lines.map((l) => (
               <li key={`${l.kind}-${l.label}`} className="flex items-center justify-between gap-3 py-2 text-sm">
                 <span className="flex items-center gap-2">
-                  <span className="font-medium">{l.label}</span>
+                  {l.kind === 'plan' && l.planId ? (
+                    <Link href={`/plans/${l.planId}`} className="font-medium hover:underline">
+                      {l.label}
+                    </Link>
+                  ) : (
+                    <span className="font-medium">{l.label}</span>
+                  )}
                   <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-[var(--muted)]">
-                    {l.kind}
+                    {l.kind === 'plan' ? 'payment plan' : l.kind}
                   </span>
                   {l.actual && <span className="text-[10px] text-[var(--positive)]">actual</span>}
                 </span>

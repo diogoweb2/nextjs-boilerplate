@@ -138,6 +138,8 @@ export function buildInsights(
   const seenBefore = new Set(beforeCur.map((t) => t.merchantName))
   const newMerchMap = new Map<string, number>()
   for (const t of cur) {
+    // A payment-plan instalment's virtual payee is never a "new merchant".
+    if (t.plan) continue
     if (!seenBefore.has(t.merchantName)) {
       newMerchMap.set(t.merchantName, (newMerchMap.get(t.merchantName) ?? 0) + t.amount)
     }
@@ -165,7 +167,10 @@ export function buildInsights(
     merchTotals.set(t.merchantName, (merchTotals.get(t.merchantName) ?? 0) + t.amount)
   }
   const topMerch = [...merchTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
-  const topShare = curTotal > 0 ? sum(topMerch.map((m) => m[1])) / curTotal : 0
+  // Share of REAL purchases: a payment-plan instalment isn't a merchant, so it
+  // can't be in the numerator and mustn't dilute the denominator either.
+  const realTotal = sum(cur.filter((t) => !t.plan).map((t) => t.amount))
+  const topShare = realTotal > 0 ? sum(topMerch.map((m) => m[1])) / realTotal : 0
   if (topShare >= 0.4 && topMerch.length > 0) {
     cards.push({
       title: `Top 3 merchants = ${Math.round(topShare * 100)}% of spend`,
@@ -179,12 +184,13 @@ export function buildInsights(
 
   // 6. Outliers: a purchase much larger than that merchant's usual amount.
   const merchHistory = new Map<string, number[]>()
-  for (const t of data.filter((t) => t.amount > 0)) {
+  for (const t of data.filter((t) => t.amount > 0 && !t.plan)) {
     const arr = merchHistory.get(t.merchantName) ?? []
     arr.push(t.amount)
     merchHistory.set(t.merchantName, arr)
   }
   const outliers = cur
+    .filter((t) => !t.plan)
     .map((t) => {
       const hist = merchHistory.get(t.merchantName) ?? []
       const others = hist.length > 1 ? hist : []

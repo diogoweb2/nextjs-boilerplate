@@ -170,6 +170,7 @@ function yearNoSpendDays(flows: EnrichedTxn[], year: string): number {
   let maxDate = ''
   for (const t of flows) {
     if (t.flow !== 'expense' || t.amount <= 0 || t.txnDate.slice(0, 4) !== year) continue
+    if (t.plan) continue // plan instalments are dated the 1st, not a day you spent
     daysWith.add(t.txnDate)
     if (t.txnDate > maxDate) maxDate = t.txnDate
   }
@@ -334,9 +335,12 @@ export async function buildYearReport(targetYear?: string | null): Promise<YearR
   const monthsInBlack = settled.filter((m) => m.net >= -0.005).length
 
   // Category YoY winners/losers (discretionary only, credits netted out).
+  // Payment-plan instalments are fixed commitments, not behaviour (§29) — they
+  // stay in the year's money-out total above, but not in these effort signals.
   const credits = categoryCredits(flows)
-  const curCats = categoryTotals(flows, credits, year)
-  const prevCats = prevYear ? categoryTotals(flows, credits, prevYear) : new Map<string, { color: string; amount: number }>()
+  const effortFlows = flows.filter((t) => !t.plan)
+  const curCats = categoryTotals(effortFlows, credits, year)
+  const prevCats = prevYear ? categoryTotals(effortFlows, credits, prevYear) : new Map<string, { color: string; amount: number }>()
   const { wins, slips } = prevYear ? yearCategoryDeltas(curCats, prevCats) : { wins: [], slips: [] }
 
   // Top merchants & biggest single purchase of the year.
@@ -345,6 +349,7 @@ export async function buildYearReport(targetYear?: string | null): Promise<YearR
   let subscriptionsTotal = 0
   for (const t of flows) {
     if (t.flow !== 'expense' || t.amount <= 0 || t.txnDate.slice(0, 4) !== year) continue
+    if (t.plan) continue // a plan instalment's virtual payee isn't a merchant
     const e = merchTotals.get(t.merchantId) ?? { id: t.merchantId, name: t.merchantName, amount: 0, count: 0 }
     e.amount += t.amount
     e.count++

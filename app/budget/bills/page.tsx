@@ -1,7 +1,7 @@
 import { Card, EmptyHint } from '@/app/components/AppShell'
 import { ProjectionSettings } from '@/app/components/ProjectionSettings'
 import { loadProjectionPanel } from '@/app/actions/projection'
-import { loadAllFlows, anchorMonth } from '@/app/lib/analytics'
+import { loadRawFlows, anchorMonth } from '@/app/lib/analytics'
 import { buildInsights } from '@/app/lib/insights'
 import { loadAlertDismissals } from '@/app/actions/subscriptions'
 import { isDemoSession } from '@/app/lib/demo'
@@ -17,9 +17,10 @@ export default async function BudgetBillsPage() {
   }
 
   const demo = await isDemoSession()
+  // The recurring list is about real bills as posted, not payment-plan timing.
   const allFlows = demo
     ? (await import('@/app/lib/demo-data')).demoAllFlows()
-    : await loadAllFlows()
+    : await loadRawFlows()
 
   const expenses = allFlows.filter((t) => t.flow === 'expense')
   const anchor = anchorMonth(expenses)

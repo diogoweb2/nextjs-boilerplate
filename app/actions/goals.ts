@@ -39,6 +39,7 @@ import {
 import { pushConfigured, sendPushToAll } from '@/app/lib/push'
 import { formatCurrency } from '@/app/lib/format'
 import { recordTransferContribution, loadRegisteredAccountOptions } from '@/app/actions/investments'
+import { reconcilePlanItems } from '@/app/lib/payment-plans-store'
 
 // Personal figures stay out of committed code (public repo). Configure in
 // .env.local; neutral fallbacks keep the build working without them.
@@ -1067,7 +1068,10 @@ export async function payTransactionFromGoal(input: {
     asIncome: true,
     spentOnTransactionId: txn.id,
   })
+  // Goal money now covers more of a planned charge → the plan spreads less.
+  await reconcilePlanItems({ txnIds: [txn.id] })
   revalidatePath('/transactions')
+  revalidatePath('/plans')
 }
 
 /**
@@ -1091,8 +1095,11 @@ export async function undoGoalPayment(transactionId: number, entryId?: number): 
   if (offsetIds.length > 0) {
     await db.delete(transactions).where(inArray(transactions.id, offsetIds))
   }
+  // The goal no longer covers that part of a planned charge → the plan grows.
+  await reconcilePlanItems({ txnIds: [transactionId] })
   revalidateGoals()
   revalidatePath('/transactions')
+  revalidatePath('/plans')
 }
 
 /** How much of a purchase is already covered by goal money (absolute dollars). */
@@ -1794,6 +1801,8 @@ export async function loadGiftCard(input: { transactionId: number; goalId: numbe
     note: `Loaded from ${txn.rawDescription}`.slice(0, 200),
   })
   await notifyGoalChange(goal, before, before + amount)
+  // Now a transfer, so it can't stay in a payment plan.
+  await reconcilePlanItems({ txnIds: [txn.id] })
   revalidateGoals()
   revalidatePath('/transactions')
 }

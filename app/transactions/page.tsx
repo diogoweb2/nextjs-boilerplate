@@ -10,6 +10,7 @@ import { addMonths } from '@/app/lib/analytics'
 import { bucketForTxn } from '@/app/lib/fifty-thirty-twenty'
 import { isDemoSession } from '@/app/lib/demo'
 import { loadProjectsForPicker, loadProjectMemberships } from '@/app/actions/projects'
+import { loadPlanMemberships } from '@/app/actions/payment-plans'
 import {
   loadGoalPickerItems,
   loadGoalPaymentsByTxn,
@@ -87,6 +88,7 @@ export default async function TransactionsPage({
     goalPaymentsByTxn,
     giftCardOptions,
     giftCardLoadsByTxn,
+    planByTxn,
   ] = await Promise.all([
     loadProjectsForPicker(),
     loadProjectMemberships(),
@@ -95,6 +97,7 @@ export default async function TransactionsPage({
     loadGoalPaymentsByTxn(),
     loadGiftCardOptions(),
     loadGiftCardLoadsByTxn(),
+    loadPlanMemberships(),
   ])
   const amountRuleSet = new Set(amountRuleRows.map((r) => `${r.merchantId}:${r.amount}`))
 
@@ -256,6 +259,7 @@ export default async function TransactionsPage({
           giftCardLoadsByTxn={giftCardLoadsByTxn}
           goalFilterOptions={goalFilterOptions}
           activeGoalFilter={goalFilterId}
+          planByTxn={planByTxn}
           initialQuery={rawQuery ?? ''}
           initialCategoryFilter={
             category

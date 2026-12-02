@@ -7,7 +7,7 @@ import {
   computeRogersSpendByPerson,
   computeSpendMatrix,
 } from '@/app/lib/amex-cobalt'
-import { loadAllFlows } from '@/app/lib/analytics'
+import { loadRawFlows } from '@/app/lib/analytics'
 import { loadCardRewardContext } from '@/app/actions/amex-cobalt'
 import { getPersonNames } from '@/app/lib/cardholders'
 import { isDemoSession } from '@/app/lib/demo'
@@ -18,7 +18,9 @@ export default async function AccountsCobaltPage() {
   const demo = await isDemoSession()
   const [allFlows, ctx] = demo
     ? [(await import('@/app/lib/demo-data')).demoAllFlows(), await loadCardRewardContext()]
-    : await Promise.all([loadAllFlows(), loadCardRewardContext()])
+    : // Card rewards model what the cards were really charged — the raw rows, not
+      // the payment-plan budget view (a trip on a plan still earned its points).
+      await Promise.all([loadRawFlows(), loadCardRewardContext()])
 
   const points = computeCobaltPoints(allFlows, ctx)
   // The tier chart reads the real card; the showdown below keeps the

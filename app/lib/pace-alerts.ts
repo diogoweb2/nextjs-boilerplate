@@ -52,7 +52,11 @@ export function computePaceAlerts(budget: BudgetData): PaceAlert[] {
   const out: PaceAlert[] = []
   for (const c of budget.categories) {
     if (c.fixed || c.goal <= 0 || c.currentMonthActual <= 0) continue
-    const projected = round2((c.currentMonthActual / asOfDay) * days)
+    // A payment-plan instalment (§29) posts in full on the 1st — it's a fixed
+    // commitment, not a run-rate. Only the rest of the month's spend is
+    // extrapolated; the instalment is added back as-is.
+    const planned = Math.min(c.planned ?? 0, c.currentMonthActual)
+    const projected = round2(planned + ((c.currentMonthActual - planned) / asOfDay) * days)
     const overPct = Math.round(((projected - c.goal) / c.goal) * 100)
     if (overPct < HOT_THRESHOLD) continue
     out.push({

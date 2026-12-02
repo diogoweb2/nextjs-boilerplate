@@ -32,6 +32,8 @@ import {
 import { formatCurrency, formatLongDate } from '@/app/lib/format'
 import type { CategoryOption } from '@/app/components/MerchantsManager'
 import { SuggestNameButton } from '@/app/components/MerchantNameAi'
+import type { PlanPickerItem } from '@/app/actions/payment-plans'
+import { PaymentPlanDialog, type PlanDialogDone } from '@/app/components/PaymentPlanDialog'
 
 /**
  * Row label. Goal moves all share one payee ("Goal Funding" / "Goal Withdrawal")
@@ -86,6 +88,7 @@ export function TransactionsTable({
   goalFilterOptions = [],
   activeGoalFilter = null,
   aiNames = false,
+  planByTxn = {},
 }: {
   transactions: TxnRow[]
   categories: CategoryOption[]
@@ -105,6 +108,8 @@ export function TransactionsTable({
   goalFilterOptions?: { id: number; name: string; emoji: string; count: number }[]
   /** The goal currently filtered on via ?goal=, or null for "All goals". */
   activeGoalFilter?: number | null
+  /** Transactions moved into a payment plan (§29), keyed by transaction id. */
+  planByTxn?: Record<number, PlanPickerItem>
 }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
@@ -120,6 +125,9 @@ export function TransactionsTable({
   const [sortBy, setSortBy] = useState<'date' | 'amount'>(
     initialCategoryFilter === 'uncategorized' ? 'amount' : 'date'
   )
+  // "Move to payment plan" dialog (the selected ids) + the confirmation after it.
+  const [planDialogIds, setPlanDialogIds] = useState<number[] | null>(null)
+  const [planDone, setPlanDone] = useState<PlanDialogDone | null>(null)
 
   // "Uncategorized" is a synthetic dropdown option (value 'uncategorized') rather
   // than a real category row; selecting it filters to txns with no category and
@@ -181,6 +189,13 @@ export function TransactionsTable({
   }, [transactions, query, categoryFilter, hidePayments, hideSpecial, recurringOnly, personFilter, sourceFilter, sortBy])
 
   const total = rows.filter((r) => !r.isPayment).reduce((s, r) => s + r.amount, 0)
+  // How much of that total now counts later, through a payment plan (§29).
+  const plannedTotal = rows
+    .filter((r) => !r.isPayment && planByTxn[r.id])
+    .reduce((s, r) => s + r.amount, 0)
+  const selectedTotal = transactions
+    .filter((t) => selected.has(t.id) && !t.isPayment)
+    .reduce((s, t) => s + t.amount, 0)
 
   return (
     <div className={pending ? 'opacity-70 transition-opacity' : ''}>
@@ -279,8 +294,35 @@ export function TransactionsTable({
         </div>
         <p className="text-xs text-[var(--muted)]">
           {rows.length} transactions · {formatCurrency(total)}
+          {Math.abs(plannedTotal) >= 0.005 && (
+            <>
+              {' '}
+              · <span title="Moved into a payment plan — counted later, in parts">{formatCurrency(plannedTotal)} in payment plans</span>
+            </>
+          )}
         </p>
       </div>
+
+      {planDone && (
+        <div
+          role="status"
+          className="animate-in mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[color-mix(in_srgb,var(--accent)_40%,var(--border))] bg-[color-mix(in_srgb,var(--accent)_9%,var(--surface))] px-4 py-2.5 text-sm"
+        >
+          <span>
+            ✓ Moved to <strong>{planDone.planName}</strong>. {planDone.message}
+          </span>
+          <a href={`/plans/${planDone.planId}`} className="font-medium text-[var(--accent)] hover:underline">
+            View plan →
+          </a>
+          <button
+            onClick={() => setPlanDone(null)}
+            aria-label="Dismiss"
+            className="ml-auto text-xs text-[var(--muted)] hover:text-[var(--foreground)]"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className={`card divide-y divide-[var(--border)] overflow-hidden ${selectMode && selected.size > 0 ? 'mb-20' : ''}`}>
         {rows.map((t) => (
@@ -294,6 +336,7 @@ export function TransactionsTable({
             selected={selected.has(t.id)}
             onToggleSelect={() => toggleSelect(t.id)}
             memberships={membershipsByTxn[t.id] ?? []}
+            plan={planByTxn[t.id] ?? null}
             goalOptions={goalOptions}
             goalPayments={goalPaymentsByTxn[t.id] ?? []}
             giftCardOptions={giftCardOptions}
@@ -324,6 +367,8 @@ export function TransactionsTable({
       {selectMode && selected.size > 0 && (
         <AddToProjectBar
           count={selected.size}
+          total={selectedTotal}
+          onMoveToPlan={() => setPlanDialogIds([...selected])}
           projects={projects}
           onAdd={async (projectId) => {
             await addTransactionsToProject(projectId, [...selected])
@@ -339,6 +384,19 @@ export function TransactionsTable({
           onClear={exitSelect}
         />
       )}
+
+      {planDialogIds && (
+        <PaymentPlanDialog
+          txnIds={planDialogIds}
+          onClose={() => setPlanDialogIds(null)}
+          onDone={(r) => {
+            setPlanDialogIds(null)
+            setPlanDone(r)
+            exitSelect()
+            router.refresh()
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -350,12 +408,16 @@ export function TransactionsTable({
  */
 function AddToProjectBar({
   count,
+  total,
+  onMoveToPlan,
   projects,
   onAdd,
   onCreateAndAdd,
   onClear,
 }: {
   count: number
+  total: number
+  onMoveToPlan: () => void
   projects: ProjectPickerItem[]
   onAdd: (projectId: number) => Promise<void>
   onCreateAndAdd: (name: string) => Promise<void>
@@ -377,7 +439,17 @@ function AddToProjectBar({
   return (
     <div className="fixed inset-x-0 bottom-16 z-40 px-4 sm:bottom-4">
       <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg">
-        <span className="text-sm font-medium">{count} selected</span>
+        <span className="text-sm font-medium">
+          {count} selected <span className="font-normal text-[var(--muted)] tabular-nums">· {formatCurrency(total)}</span>
+        </span>
+        <button
+          type="button"
+          onClick={onMoveToPlan}
+          title="Count these charges later, in equal monthly parts"
+          className="rounded-lg border border-[color-mix(in_srgb,var(--accent)_45%,var(--border))] px-3 py-1.5 text-sm font-medium text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)]"
+        >
+          💳 Move to payment plan
+        </button>
         <select
           value={value}
           onChange={(e) => setValue(e.target.value)}
@@ -461,6 +533,7 @@ function TxnRowView({
   selected,
   onToggleSelect,
   memberships,
+  plan,
   onCategory,
   onFlags,
   onAnnual,
@@ -486,6 +559,7 @@ function TxnRowView({
   selected: boolean
   onToggleSelect: () => void
   memberships: ProjectPickerItem[]
+  plan: PlanPickerItem | null
   onCategory: (categoryId: number | null) => void
   onFlags: (flags: { isRecurring?: boolean | null; isSpecial?: boolean | null }) => void
   /** Toggle the merchant's yearly-billing declaration (applies to all its txns). */
@@ -600,6 +674,17 @@ function TxnRowView({
                 {m.emoji} {m.name}
               </span>
             ))}
+            {plan && (
+              <a
+                href={`/plans/${plan.id}`}
+                onClick={(e) => e.stopPropagation()}
+                title={`Moved into the payment plan “${plan.name}” — it counts later, in monthly parts, not in this month`}
+                className="shrink-0 rounded px-1 text-[10px] font-semibold text-[var(--accent)] hover:underline"
+                style={{ background: 'color-mix(in srgb, var(--accent) 14%, transparent)' }}
+              >
+                {plan.emoji} In plan: {plan.name}
+              </a>
+            )}
           </div>
           <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
             <span

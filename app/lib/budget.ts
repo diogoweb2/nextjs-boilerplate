@@ -103,10 +103,15 @@ export type BudgetCategory = {
   suggestedGoal: number
   /** Saved override if present, else the suggestion. The editable value. */
   goal: number
-  /** This (anchor) month's spend so far in the category. */
+  /** This (anchor) month's spend so far in the category (incl. plan instalments). */
   currentMonthActual: number
   /** Spend in the last complete month (the month before the anchor). */
   lastMonthActual: number
+  /** Payment-plan instalments (§29) this category carries in the anchor month — a
+   *  fixed commitment already inside `currentMonthActual`, added on top of the
+   *  owner's own goal (`goal` = saved/suggested + planned). Saved overrides store
+   *  the goal WITHOUT it, so the floor goes away by itself when the plan ends. */
+  planned: number
 }
 
 export type BudgetData = {
@@ -206,7 +211,7 @@ function spendOver(all: EnrichedTxn[], months: Set<string>, catName?: string): n
  * (summer camping) while still being fitted to the pool.
  */
 export function suggestGoals(
-  cats: { name: string; fixed: boolean; avg: number }[],
+  cats: { name: string; fixed: boolean; avg: number; committed?: number }[],
   B: number,
   zeroCats: Set<string> = new Set(ZERO_DEFAULT_CATEGORIES)
 ): Map<string, number> {
@@ -215,17 +220,21 @@ export function suggestGoals(
     !c.fixed && !zeroCats.has(c.name) && ESSENTIAL_CATEGORIES.includes(c.name)
   const fixedTotal = sum(cats.filter((c) => c.fixed).map((c) => c.avg))
   const essentialTotal = sum(cats.filter(isEssential).map((c) => c.avg))
+  // Payment-plan instalments (§29) are committed like a fixed bill: they come off
+  // the top and ride on top of the category's own suggestion, never haircut.
+  const committedTotal = sum(cats.map((c) => c.committed ?? 0))
   const discretionary = cats.filter((c) => !c.fixed && !zeroCats.has(c.name) && !isEssential(c))
   const discAvgTotal = sum(discretionary.map((c) => c.avg))
   // Fixed + protected essentials come off the top; discretionary shares what's left.
-  const poolCap = B - fixedTotal - essentialTotal
+  const poolCap = B - fixedTotal - essentialTotal - committedTotal
   const factor = discAvgTotal > 0 ? Math.min(1, Math.max(0, poolCap / discAvgTotal)) : 0
 
   for (const c of cats) {
-    if (c.fixed) out.set(c.name, round2(c.avg))
-    else if (zeroCats.has(c.name)) out.set(c.name, 0)
-    else if (isEssential(c)) out.set(c.name, round2(c.avg)) // protected at recent level
-    else out.set(c.name, round2(c.avg * factor))
+    const committed = c.committed ?? 0
+    if (c.fixed) out.set(c.name, round2(c.avg + committed))
+    else if (zeroCats.has(c.name)) out.set(c.name, round2(committed))
+    else if (isEssential(c)) out.set(c.name, round2(c.avg + committed)) // protected at recent level
+    else out.set(c.name, round2(c.avg * factor + committed))
   }
   return out
 }
@@ -416,7 +425,7 @@ const SEASONAL_MIN_ABS = 25
  */
 function proposeSeasonal(
   all: EnrichedTxn[],
-  kept: Array<{ meta: CategoryMeta; avgYear: number; avg12: number; lastMonthActual: number; fixed: boolean }>,
+  kept: Array<{ meta: CategoryMeta; avgYear: number; avg12: number; lastMonthBase: number; planned: number; fixed: boolean }>,
   anchor: string,
   year: string,
   mn: number,
@@ -425,13 +434,13 @@ function proposeSeasonal(
   regularSuggestions: Map<string, number>
 ): SeasonalProposal {
   const monthName = MONTH_NAMES[mn - 1]
-  const catInputs: { name: string; fixed: boolean; avg: number; reason: string }[] = []
+  const catInputs: { name: string; fixed: boolean; avg: number; committed: number; reason: string }[] = []
 
   for (const d of kept) {
     const name = d.meta.name
     // Fixed bills use last month's actual (see basisFor in computeBudget); the
     // yearly average double-counts lumpy annual charges like insurance.
-    const baseAvg = d.fixed ? d.lastMonthActual : periodMode === 'year' ? d.avgYear : d.avg12
+    const baseAvg = d.fixed ? d.lastMonthBase : periodMode === 'year' ? d.avgYear : d.avg12
     // No-signal default mirrors the regular suggestion's pre-haircut input:
     // zero-default cats start at 0, everything else at its average.
     const isZeroDefault = ZERO_DEFAULT_CATEGORIES.includes(name)
@@ -471,13 +480,13 @@ function proposeSeasonal(
       }
     }
 
-    catInputs.push({ name, fixed: d.fixed, avg, reason })
+    catInputs.push({ name, fixed: d.fixed, avg, committed: d.planned, reason })
   }
 
   // Empty zero-list: the chosen averages already encode the zeroing, and Travel
   // may now carry a seasonal average we want to keep.
   const seasonalMap = suggestGoals(
-    catInputs.map((c) => ({ name: c.name, fixed: c.fixed, avg: c.avg })),
+    catInputs.map((c) => ({ name: c.name, fixed: c.fixed, avg: c.avg, committed: c.committed })),
     B,
     new Set()
   )
@@ -579,29 +588,43 @@ export function computeBudget(
   const expenseCats = categoriesMeta.filter(
     (c) => c.kind === 'expense' && !NON_BUDGET_CATEGORIES.includes(c.name)
   )
+  // Payment-plan instalments (§29) are fixed commitments: they sit in F (see
+  // monthlyUnavoidable) and ride on top of their category's goal as `planned`.
+  // Every average / suggestion basis leaves them out, so a running plan never
+  // inflates next month's suggestion — the floor is added back explicitly.
+  const basis = all.filter((t) => !t.plan)
+  const plannedByCat = new Map<string, number>()
+  for (const t of all) {
+    if (!t.plan || monthKey(t.txnDate) !== anchor) continue
+    plannedByCat.set(t.categoryName, (plannedByCat.get(t.categoryName) ?? 0) + t.amount)
+  }
   const draft = expenseCats.map((c) => {
     // Out-of-pocket (gross expense − same-category reimbursements), so a category
     // like Dental reflects what you actually pay after insurance pays you back.
-    const avgYear = round2(netSpendOver(all, yearCompleted, c.name) / completedCount)
-    const avg12 = round2(netSpendOver(all, last12, c.name) / 12)
+    const avgYear = round2(netSpendOver(basis, yearCompleted, c.name) / completedCount)
+    const avg12 = round2(netSpendOver(basis, last12, c.name) / 12)
     // The suggestion basis: the mean of the last 2 complete months — recent enough
     // to track how you're actually spending now, smoothed so a single quiet month
     // (e.g. no subscriptions billed) doesn't tank the goal.
-    const avg2 = round2(netSpendOver(all, last2, c.name) / 2)
+    const avg2 = round2(netSpendOver(basis, last2, c.name) / 2)
     const currentMonthActual = round2(netSpendOver(all, anchorSet, c.name))
     const lastMonthActual = round2(netSpendOver(all, lastMonthSet, c.name))
+    const lastMonthBase = round2(netSpendOver(basis, lastMonthSet, c.name))
+    const planned = round2(Math.max(0, plannedByCat.get(c.name) ?? 0))
     const fixed = FIXED_CATEGORIES.includes(c.name)
-    return { meta: c, avgYear, avg12, avg2, currentMonthActual, lastMonthActual, fixed }
+    return { meta: c, avgYear, avg12, avg2, currentMonthActual, lastMonthActual, lastMonthBase, planned, fixed }
   })
   // Keep categories that matter: any spend signal or a fixed/required line.
-  const kept = draft.filter((d) => d.fixed || d.avgYear > 0 || d.avg12 > 0 || d.currentMonthActual > 0)
+  const kept = draft.filter(
+    (d) => d.fixed || d.avgYear > 0 || d.avg12 > 0 || d.currentMonthActual > 0 || d.planned > 0
+  )
 
   // Every category's suggestion is based on its last-2-month average (essentials
   // protected, discretionary trimmed to fit the cap B — see suggestGoals). Using
   // 2 months also keeps lumpy annual charges (e.g. the April insurance premium)
   // from inflating the fixed lines the way a full-year average did.
   const suggestions = suggestGoals(
-    kept.map((d) => ({ name: d.meta.name, fixed: d.fixed, avg: d.avg2 })),
+    kept.map((d) => ({ name: d.meta.name, fixed: d.fixed, avg: d.avg2, committed: d.planned })),
     B
   )
 
@@ -617,9 +640,12 @@ export function computeBudget(
         avgYear: d.avgYear,
         avg12: d.avg12,
         suggestedGoal,
-        goal: saved ?? suggestedGoal,
+        // A saved goal is the owner's own spending; this month's plan instalments
+        // are added on top so a plan never turns its category red.
+        goal: saved != null ? round2(saved + d.planned) : suggestedGoal,
         currentMonthActual: d.currentMonthActual,
         lastMonthActual: d.lastMonthActual,
+        planned: d.planned,
       }
     })
     // Fixed first, then by the active-period average descending.
@@ -645,7 +671,7 @@ export function computeBudget(
   const unavoidable = monthlyUnavoidable(all, rules, anchor, FIXED_CATEGORIES)
 
   // Seasonally-aware budget proposal (compares same-month history to regular avg).
-  const seasonalProposal = proposeSeasonal(all, kept, anchor, year, anchorMonthNum, B, periodMode, suggestions)
+  const seasonalProposal = proposeSeasonal(basis, kept, anchor, year, anchorMonthNum, B, periodMode, suggestions)
 
   return {
     hasData: true,
@@ -672,8 +698,9 @@ export function computeBudget(
 /**
  * I — expected monthly income as of month `ym`: the last 3 complete months before
  * it (excl. Insurance and reimbursements), plus the trailing-12 Insurance average.
+ * Exported for the payment-plan suggestion (§29), which reads the same I as the cap.
  */
-function expectedIncome(all: EnrichedTxn[], ym: string): number {
+export function expectedIncome(all: EnrichedTxn[], ym: string): number {
   const last3 = new Set([1, 2, 3].map((i) => addMonths(ym, -i)))
   const last12 = new Set(Array.from({ length: 12 }, (_, i) => addMonths(ym, -(i + 1))))
   const inc3total = incomeOver(all, last3, (t) => t.categoryKind !== 'expense')

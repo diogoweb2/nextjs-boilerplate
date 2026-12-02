@@ -299,6 +299,7 @@ function noSpendDays(flows: EnrichedTxn[], ym: string, isCurrentMonth: boolean):
   let maxDay = 0
   for (const t of flows) {
     if (t.flow !== 'expense' || t.amount <= 0 || monthKey(t.txnDate) !== ym) continue
+    if (t.plan) continue // an instalment dated the 1st isn't a day you spent
     daysWith.add(t.txnDate)
     maxDay = Math.max(maxDay, Number(t.txnDate.slice(8, 10)))
   }
@@ -340,8 +341,12 @@ export async function buildMonthReport(targetYm?: string | null): Promise<Report
   const movedToGoalsPrev = goalMap.get(prevMonth) ?? 0
 
   const credits = categoryCredits(flows)
-  const curOv = buildOverview(flows, 1, false, month, credits)
-  const prevOv = buildOverview(flows, 1, false, prevMonth, credits)
+  // Effort signals (best/worst category, discretionary spend) leave payment-plan
+  // instalments out: a plan payment is a fixed commitment made months ago, not
+  // this month's behaviour (§29). The net above still counts it.
+  const effortFlows = flows.filter((t) => !t.plan)
+  const curOv = buildOverview(effortFlows, 1, false, month, credits)
+  const prevOv = buildOverview(effortFlows, 1, false, prevMonth, credits)
   const { best, worst } = categoryDeltas(curOv.byCategory, prevOv.byCategory)
   const curDisc = discretionaryTotal(curOv.byCategory)
   const prevDisc = discretionaryTotal(prevOv.byCategory)

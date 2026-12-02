@@ -28,12 +28,15 @@ export function ProjectDetailView({
   autoFillReviews,
   selfName,
   partnerName,
+  linkedPlans = [],
 }: {
   detail: ProjectDetail
   candidates: ProjectTxn[]
   autoFillReviews: ProjectTxn[]
   selfName: string
   partnerName: string
+  /** Payment plans linked to this project — new members join them automatically (§29). */
+  linkedPlans?: { id: number; name: string; emoji: string }[]
 }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
@@ -172,6 +175,15 @@ export function ProjectDetailView({
             </p>
           )}
           {detail.notes && <p className="mt-2 text-sm text-[var(--foreground)]">{detail.notes}</p>}
+          {linkedPlans.map((p) => (
+            <p key={p.id} className="mt-1 text-xs text-[var(--muted)]">
+              💳 Linked to payment plan{' '}
+              <Link href={`/plans/${p.id}`} className="font-medium text-[var(--accent)] hover:underline">
+                {p.emoji} {p.name}
+              </Link>{' '}
+              — transactions added here join it automatically.
+            </p>
+          ))}
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-2xl font-bold tabular-nums">{formatCurrency(detail.total)}</span>
             <span className="text-sm text-[var(--muted)]">
