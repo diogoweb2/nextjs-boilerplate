@@ -52,6 +52,7 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   // ── Overview ────────────────────────────────────────────────────────────
   { label: 'Overview', page: 'Overview', href: '/', keywords: ['dashboard', 'home'] },
   { label: 'Where am I this month?', page: 'Overview', href: '/#where-am-i-this-month', keywords: ['pace', 'burndown', 'gauge', 'speedometer', 'runway', 'safe to spend', 'per day', 'allowance', 'discretionary'] },
+  { label: 'How did the month go?', page: 'Overview', href: '/#how-did-the-month-go', keywords: ['recap', 'last month', 'previous month', 'past month', 'surplus', 'deficit', 'year target', 'month review'] },
   { label: 'Net trajectory (Year)', page: 'Overview', href: '/#net-trajectory-year', keywords: ['cumulative', 'target', 'december'] },
   { label: 'Available to give a job', page: 'Overview', href: '/#available-to-give-a-job', keywords: ['surplus', 'allocate', 'spare', 'net zero', 'goal', 'every dollar a job'] },
   { label: 'Bills calendar', page: 'Overview', href: '/#bills-calendar', keywords: ['recurring', 'due', 'payments', 'subscriptions', 'mortgage', 'payday', 'month grid'] },

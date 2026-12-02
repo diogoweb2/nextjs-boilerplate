@@ -636,6 +636,27 @@ categories.
 - **Current / 1M / a single picked month** → **day-by-day** (`computeMonthBurndown`).
 - **3M/6M/12M** → month-by-month over the window (`computePeriodBurndown`, budget = `(B−F)·months`).
 - The budget reflects live `/budget` settings (target, goals), so editing the budget moves the widget.
+- Only for the **in-progress calendar month**. A finished month gets the recap below instead.
+
+### Dashboard "How did the month go?" (month recap)
+When the picked month is before the current Toronto calendar month, `/` swaps the pace card for
+`app/components/MonthRecapCard.tsx`. The live panels ("we can spend −$2,749 today", "money lasts
+to Nov 17") make no sense for a closed month, and judging it with **today's** cap was wrong: B =
+`I + (baseline − target)/monthsRemaining`, so in December the whole year's gap lands on one month
+and every past month read as a red disaster even when it banked a surplus.
+- **Plan as it stood that month** (`computeMonthRecap`, `app/lib/budget.ts`): `ytdBefore` = year
+  net through the previous month, `neededNet = (target − ytdBefore)/monthsRemaining` (incl. that
+  month), cap `B_m = I_m + (ytdBefore − target)/monthsRemaining` with `I_m` = `expectedIncome` as
+  of that month (same formula as `computeBudget`'s I). Discretionary goal = `B_m − unavoidable_m`.
+  Net uses the trajectory basis (refunds netted), so it can differ by a few dollars from the Income
+  report's net bar (which ignores refunds).
+- **Three independent answers, each coloured on its own:** **Surplus** (income − spend; green if
+  ≥ 0, red otherwise), **Year target** (net vs `neededNet`; green if met, **amber** if short but the
+  month was still positive, red only if it was a deficit; shows year-so-far before → after),
+  **Discretionary** (spent vs that month's goal, "ran out <date>" from the actual cumulative
+  crossing, top 3 categories; over-goal is amber if the month still had a surplus). The headline
+  face/sentence follows the same three tiers (😌 on track · 🙂 surplus but short · 😰 deficit).
+- No "new since last report" link: that list is always the last few days, not the picked month.
 
 ### "Current" period
 The dashboard period selector adds **Current** (`?period=current`) — the in-progress anchor month

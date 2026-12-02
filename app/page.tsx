@@ -13,6 +13,7 @@ import { SpendSummaryGrid } from '@/app/components/charts/SpendSummaryGrid'
 import { InsightCard } from '@/app/components/InsightCard'
 import { NetBudgetTrajectory } from '@/app/components/NetBudgetTrajectory'
 import { PaceSummary } from '@/app/components/PaceSummary'
+import { MonthRecapCard } from '@/app/components/MonthRecapCard'
 import { PendingSurplusCard } from '@/app/components/PendingSurplusCard'
 import { computePendingSurplus } from '@/app/lib/surplus'
 import { loadAllFlows, buildOverview, availableMonths, anchorMonth, categoryCredits } from '@/app/lib/analytics'
@@ -23,8 +24,8 @@ import { loadAlertDismissals, loadRenewalDismissals } from '@/app/actions/subscr
 import { buildRenewalWarnings } from '@/app/lib/renewal-watch'
 import { RenewalWarningBanner } from '@/app/components/RenewalWarningBanner'
 import { parsePeriodParams } from '@/app/lib/params'
-import { computeBudget, FIXED_CATEGORIES, type CategoryMeta } from '@/app/lib/budget'
-import { computeMonthBurndown, monthlyUnavoidable, unavoidableMerchantIds, type BurndownData } from '@/app/lib/projection'
+import { computeBudget, computeMonthRecap, FIXED_CATEGORIES, type CategoryMeta } from '@/app/lib/budget'
+import { computeMonthBurndown, discretionaryByCategory, monthlyUnavoidable, unavoidableMerchantIds, type BurndownData } from '@/app/lib/projection'
 import { getBudgetSettings } from '@/app/actions/budget'
 import { loadProjectionRules } from '@/app/actions/projection'
 import { recentCharges } from '@/app/lib/digest'
@@ -414,15 +415,25 @@ export default async function Home({
     burndownMonth && burndownMonth !== budget.anchor
       ? monthlyUnavoidable(allFlows, rules, burndownMonth, FIXED_CATEGORIES)
       : budget.unavoidable
-  const monthBudget = budget.monthlyCap - burndownUnavoidable.total
   const todayIso = new Date().toISOString().slice(0, 10)
+  // A finished calendar month gets a look-back ("How did the month go?") judged
+  // against the plan as it stood THAT month — not today's cap, which in late
+  // year carries the whole year's gap and paints every past month red.
+  const recap =
+    budget.hasData && burndownMonth && burndownMonth < torontoTodayIso().slice(0, 7)
+      ? computeMonthRecap(allFlows, burndownMonth, settings.targetNet)
+      : null
+  const monthBudget = (recap ? recap.cap : budget.monthlyCap) - burndownUnavoidable.total
   let burndown: BurndownData | null = null
   if (budget.hasData && burndownMonth) {
     burndown = computeMonthBurndown(allFlows, rules, burndownMonth, monthBudget, FIXED_CATEGORIES, todayIso)
   }
-  const newCharges = burndown
-    ? await recentCharges(Date.now(), unavoidableMerchantIds(allFlows, rules, FIXED_CATEGORIES))
-    : []
+  const recapTopCategories =
+    recap && burndownMonth ? discretionaryByCategory(allFlows, rules, burndownMonth, FIXED_CATEGORIES).slice(0, 3) : []
+  const newCharges =
+    burndown && !recap
+      ? await recentCharges(Date.now(), unavoidableMerchantIds(allFlows, rules, FIXED_CATEGORIES))
+      : []
 
   // What the in-progress month has spare for the year's target — shown beside
   // the trajectory chart, allocated only when the surplus prompt fires.
@@ -635,8 +646,29 @@ export default async function Home({
             }))}
           />
 
+          {/* A finished month: surplus, year target and discretionary, each on its own. */}
+          {burndown && burndownMonth && recap && (
+            <Card
+              title="How did the month go?"
+              action={
+                <a href="/budget" className="text-xs text-[var(--muted)] hover:text-[var(--foreground)]">
+                  goal from budget →
+                </a>
+              }
+            >
+              <MonthRecapCard
+                recap={recap}
+                data={burndown}
+                monthIso={burndownMonth}
+                periodLabel={ov.periodLabel}
+                topCategories={recapTopCategories}
+                unavoidableTotal={burndownUnavoidable.total}
+              />
+            </Card>
+          )}
+
           {/* This month's pace — three glanceable panels, no day-by-day history. */}
-          {burndown && burndownMonth && (
+          {burndown && burndownMonth && !recap && (
             <Card
               title="Where am I this month?"
               action={

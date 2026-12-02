@@ -549,7 +549,6 @@ export function computeBudget(
 
   // --- Month windows (averages use COMPLETE months: exclude the partial anchor) ---
   const last2 = new Set([1, 2].map((i) => addMonths(anchor, -i)))
-  const last3 = new Set([1, 2, 3].map((i) => addMonths(anchor, -i)))
   const last12 = new Set(Array.from({ length: 12 }, (_, i) => addMonths(anchor, -(i + 1))))
   const yearAll = new Set<string>() // year months present, incl. anchor (for ytdNet)
   const yearCompleted = new Set<string>() // year months strictly before anchor
@@ -565,10 +564,7 @@ export function computeBudget(
   // Exclude reimbursements (income booked against an expense category, e.g. dental
   // insurance payouts): they're netted into that category's spend above, so
   // counting them as income here too would credit them twice.
-  const inc3total = incomeOver(all, last3, (t) => t.categoryKind !== 'expense')
-  const inc3insurance = incomeOver(all, last3, (t) => t.categoryName === 'Insurance')
-  const insurance12 = incomeOver(all, last12, (t) => t.categoryName === 'Insurance')
-  const income = round2((inc3total - inc3insurance) / 3 + insurance12 / 12)
+  const income = expectedIncome(all, anchor)
 
   // --- Baselines ---
   const completedBaseline = round2(incomeOver(all, yearCompleted, () => true) - spendOver(all, yearCompleted))
@@ -670,5 +666,64 @@ export function computeBudget(
     unavoidable,
     seasonalProposal,
     budgetedMonth,
+  }
+}
+
+/**
+ * I — expected monthly income as of month `ym`: the last 3 complete months before
+ * it (excl. Insurance and reimbursements), plus the trailing-12 Insurance average.
+ */
+function expectedIncome(all: EnrichedTxn[], ym: string): number {
+  const last3 = new Set([1, 2, 3].map((i) => addMonths(ym, -i)))
+  const last12 = new Set(Array.from({ length: 12 }, (_, i) => addMonths(ym, -(i + 1))))
+  const inc3total = incomeOver(all, last3, (t) => t.categoryKind !== 'expense')
+  const inc3insurance = incomeOver(all, last3, (t) => t.categoryName === 'Insurance')
+  const insurance12 = incomeOver(all, last12, (t) => t.categoryName === 'Insurance')
+  return round2((inc3total - inc3insurance) / 3 + insurance12 / 12)
+}
+
+/** A finished month, looked back on — see BUSINESS_RULES.md §Month recap. */
+export type MonthRecap = {
+  ym: string
+  income: number
+  spend: number
+  /** income − spend that month (refunds netted, same basis as the trajectory). */
+  net: number
+  /** Net this month had to bank to stay on track for `targetNet` by Dec 31. */
+  neededNet: number
+  /** Calendar-year net through the month before / through this month. */
+  ytdBefore: number
+  ytdAfter: number
+  targetNet: number
+  /** The monthly cap B as it stood when this month began (not today's). */
+  cap: number
+}
+
+/**
+ * Recap of a past month, judged against the plan *as it stood that month*: B
+ * and the needed net use that month's year-to-date baseline and months left,
+ * not today's. (Re-using today's cap made every past month look like a disaster
+ * once December had to absorb the whole year's gap.)
+ */
+export function computeMonthRecap(all: EnrichedTxn[], ym: string, targetNet: number): MonthRecap {
+  const year = ym.slice(0, 4)
+  const monthsRemaining = 12 - Number(ym.slice(5, 7)) + 1
+  const before = new Set<string>()
+  for (let m = `${year}-01`; m < ym; m = addMonths(m, 1)) before.add(m)
+  const ytdBefore = round2(incomeOver(all, before, () => true) - spendOver(all, before))
+  const thisMonth = new Set([ym])
+  const income = round2(incomeOver(all, thisMonth, () => true))
+  const spend = round2(spendOver(all, thisMonth))
+  const net = round2(income - spend)
+  return {
+    ym,
+    income,
+    spend,
+    net,
+    neededNet: round2((targetNet - ytdBefore) / monthsRemaining),
+    ytdBefore,
+    ytdAfter: round2(ytdBefore + net),
+    targetNet,
+    cap: round2(expectedIncome(all, ym) + (ytdBefore - targetNet) / monthsRemaining),
   }
 }

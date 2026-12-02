@@ -355,6 +355,27 @@ export function computeMonthBurndown(
   return { labels, granularity: 'day', budget: round2(monthBudget), pace, remaining, asOfIndex, spentToDate, onPace }
 }
 
+/**
+ * A month's discretionary spend by category (same filter as
+ * computeMonthBurndown), largest first — "what drove it" in the month recap.
+ */
+export function discretionaryByCategory(
+  all: EnrichedTxn[],
+  rules: ProjectionRule[],
+  ym: string,
+  fixedCats: string[]
+): { name: string; amount: number }[] {
+  const { merchantIds, fixedCats: fixedSet } = unavoidableMerchantIds(all, rules, fixedCats)
+  const by = new Map<string, number>()
+  for (const t of all) {
+    if (t.flow !== 'expense' || t.amount <= 0 || monthKey(t.txnDate) !== ym) continue
+    if (isSavingsMove(t)) continue
+    if (merchantIds.has(t.merchantId) || fixedSet.has(t.categoryName)) continue
+    by.set(t.categoryName, (by.get(t.categoryName) ?? 0) + t.amount)
+  }
+  return [...by.entries()].map(([name, amount]) => ({ name, amount: round2(amount) })).sort((a, b) => b.amount - a.amount)
+}
+
 /** Month-by-month burn-down across a multi-month window (3M/6M/12M fallback). */
 export function computePeriodBurndown(
   all: EnrichedTxn[],
