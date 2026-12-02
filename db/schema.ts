@@ -250,6 +250,9 @@ export const budgetSettings = pgTable('budget_settings', {
   // Latest anchor month (YYYY-MM) the seasonal proposal was auto-adopted for.
   // When the anchor advances past this, the budget auto-proposes the new month.
   budgetedMonth: text('budgeted_month'),
+  // Month (YYYY-MM) the owner closed by hand on days 1–3 before any new-month
+  // row was imported. Moves the anchor to the month after (app/lib/anchor.ts).
+  closedMonth: text('closed_month'),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 })
 

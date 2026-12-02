@@ -7,8 +7,16 @@ import { budgetSettings, budgetGoals } from '@/db/schema'
 import { requireAuth } from '@/app/lib/auth-guard'
 import { isDemoSession } from '@/app/lib/demo'
 import type { PeriodMode } from '@/app/lib/budget'
+import { loadAllFlows } from '@/app/lib/analytics'
+import { dataAnchorMonth, manualCloseOffer, torontoTodayIso } from '@/app/lib/anchor'
 
-export type BudgetSettingsView = { targetNet: number; periodMode: PeriodMode; budgetedMonth: string | null }
+export type BudgetSettingsView = {
+  targetNet: number
+  periodMode: PeriodMode
+  budgetedMonth: string | null
+  /** Month closed by hand on days 1–3 (app/lib/anchor.ts). */
+  closedMonth?: string | null
+}
 
 /** Read the singleton settings row, creating it with defaults on first access. */
 export async function getBudgetSettings(): Promise<BudgetSettingsView> {
@@ -17,7 +25,13 @@ export async function getBudgetSettings(): Promise<BudgetSettingsView> {
     return demoBudgetSettings()
   }
   const [row] = await db.select().from(budgetSettings).limit(1)
-  if (row) return { targetNet: Number(row.targetNet), periodMode: row.periodMode, budgetedMonth: row.budgetedMonth }
+  if (row)
+    return {
+      targetNet: Number(row.targetNet),
+      periodMode: row.periodMode,
+      budgetedMonth: row.budgetedMonth,
+      closedMonth: row.closedMonth,
+    }
   return { targetNet: 0, periodMode: 'year', budgetedMonth: null }
 }
 
@@ -105,4 +119,26 @@ export async function commitMonthlyBudget(month: string, goals?: Record<number, 
     await db.insert(budgetSettings).values({ budgetedMonth: month })
   }
   revalidatePath('/budget')
+}
+
+/**
+ * Close last month by hand (dashboard button, days 1–3 only). Moves the anchor
+ * to the new month even though no new-month row has been imported yet, so the
+ * monthly report and the surplus prompt unlock now. The owner accepts that a
+ * late-posting charge for the closed month may still land afterwards.
+ * Re-validated server-side: only the month the dashboard would offer is accepted.
+ */
+export async function closeMonthManually(month: string): Promise<{ ok: boolean; error?: string }> {
+  await requireAuth()
+  if (await isDemoSession()) return { ok: false, error: 'Not available in the demo.' }
+  const [existing] = await db.select().from(budgetSettings).limit(1)
+  const offer = manualCloseOffer(dataAnchorMonth(await loadAllFlows()), torontoTodayIso(), existing?.closedMonth ?? null)
+  if (offer !== month) return { ok: false, error: 'This month can no longer be closed by hand.' }
+  if (existing) {
+    await db.update(budgetSettings).set({ closedMonth: month, updatedAt: new Date() }).where(eq(budgetSettings.id, existing.id))
+  } else {
+    await db.insert(budgetSettings).values({ closedMonth: month })
+  }
+  revalidatePath('/', 'layout')
+  return { ok: true }
 }

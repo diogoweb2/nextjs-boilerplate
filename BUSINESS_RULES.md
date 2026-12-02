@@ -342,6 +342,15 @@ as a per-row badge plus a person filter.
   never advance the anchor (nor the anchor month's "as of" day). Otherwise a goal action on
   e.g. July 2 would flip the app into July before any July statement is imported, marking June
   complete and inflating the monthly cap.
+- **Manual month close** (`app/lib/anchor.ts`). On **days 1–3** of a month (Toronto time),
+  while the data anchor is still last month (no new-month imported row yet), the dashboard
+  shows a "Close <Month> now" button. Clicking it stores `budget_settings.closed_month`
+  and the anchor becomes the month after it — so the monthly report, the surplus prompt
+  and the dashboard roll forward without waiting for the first new-month charge to post.
+  The owner accepts that a late charge for the closed month may still land afterwards.
+  The close only ever moves the anchor forward (`max(data anchor, closed_month + 1)`); once
+  real new-month data arrives it changes nothing and the button stays hidden.
+  `loadAllFlows` refreshes the floor on every load; every caller uses the one `anchorMonth`.
 - The period selector chooses `months ∈ {1, 3, 6, 12}` (default 3). The **current period** is
   the inclusive window `[anchor-(months-1), anchor]`; the **previous period** is the N months
   immediately before it (used for deltas / "what changed").

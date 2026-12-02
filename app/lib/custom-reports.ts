@@ -1,5 +1,6 @@
 // type-only import is erased at compile time and does not pull in the db module.
 import type { EnrichedTxn } from '@/app/lib/analytics'
+import { anchorMonth } from '@/app/lib/anchor'
 import type { ReportSeries } from '@/db/schema'
 
 // These four helpers are duplicated from analytics.ts so that this file can be
@@ -14,14 +15,6 @@ function addMonths(ym: string, delta: number): string {
   const ny = Math.floor(total / 12)
   const nm = (total % 12) + 1
   return `${ny}-${String(nm).padStart(2, '0')}`
-}
-
-function anchorMonth(txns: EnrichedTxn[]): string | null {
-  // Synthetic goal rows don't prove a month has real data (see analytics.ts).
-  const real = txns.filter((t) => !t.synthetic)
-  const pool = real.length > 0 ? real : txns
-  if (pool.length === 0) return null
-  return pool.reduce((max, t) => (t.txnDate > max ? t.txnDate : max), pool[0].txnDate).slice(0, 7)
 }
 
 function availableMonths(txns: EnrichedTxn[]): string[] {

@@ -16,6 +16,8 @@ import { PaceSummary } from '@/app/components/PaceSummary'
 import { PendingSurplusCard } from '@/app/components/PendingSurplusCard'
 import { computePendingSurplus } from '@/app/lib/surplus'
 import { loadAllFlows, buildOverview, availableMonths, anchorMonth, categoryCredits } from '@/app/lib/analytics'
+import { dataAnchorMonth, manualCloseOffer, torontoTodayIso } from '@/app/lib/anchor'
+import { ManualMonthCloseBanner } from '@/app/components/ManualMonthCloseBanner'
 import { buildInsights, type InsightCard as InsightCardData } from '@/app/lib/insights'
 import { loadAlertDismissals, loadRenewalDismissals } from '@/app/actions/subscriptions'
 import { buildRenewalWarnings } from '@/app/lib/renewal-watch'
@@ -304,6 +306,10 @@ export default async function Home({
   // not just expenses — so a payday on the 1st of a new month rolls the period
   // forward immediately instead of waiting for the first card charge to post.
   const anchor = anchorMonth(allFlows)
+  // Days 1–3 with no new-month row yet: offer to close last month by hand (§5).
+  const manualCloseMonth = demo
+    ? null
+    : manualCloseOffer(dataAnchorMonth(allFlows), torontoTodayIso(), settings.closedMonth ?? null)
   const months_available = availableMonths(all)
   // The just-completed month (the one before the in-progress anchor), shown only
   // if it has data — the device-local report reminder nags about it until seen.
@@ -572,6 +578,12 @@ export default async function Home({
       {pendingReviews.length > 0 && (
         <div className="mb-5">
           <TransferReview reviews={pendingReviews} />
+        </div>
+      )}
+
+      {manualCloseMonth && (
+        <div className="mb-5">
+          <ManualMonthCloseBanner month={manualCloseMonth} />
         </div>
       )}
 

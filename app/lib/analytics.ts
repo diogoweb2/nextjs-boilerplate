@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { transactions, merchants, categories } from '@/db/schema'
+import { transactions, merchants, categories, budgetSettings } from '@/db/schema'
+import { anchorMonth, dataAnchorMonth, setManualCloseFloor } from '@/app/lib/anchor'
 import { formatMonth } from '@/app/lib/format'
 import { isDemoSession } from '@/app/lib/demo'
 
@@ -45,9 +46,16 @@ const NO_CATEGORY = { name: 'Uncategorized', color: '#94a3b8' }
 export async function loadAllFlows(): Promise<EnrichedTxn[]> {
   if (await isDemoSession()) {
     const { demoAllFlows } = await import('@/app/lib/demo-data')
+    setManualCloseFloor(null)
     return demoAllFlows()
   }
-  const cats = await db.select().from(categories)
+  const [cats, [settings]] = await Promise.all([
+    db.select().from(categories),
+    db.select({ closedMonth: budgetSettings.closedMonth }).from(budgetSettings).limit(1),
+  ])
+  // Refresh the manual month-close floor so every anchorMonth() call in this
+  // request sees the owner's latest close (see app/lib/anchor.ts).
+  setManualCloseFloor(settings?.closedMonth ?? null)
   const catMap = new Map(cats.map((c) => [c.id, c]))
 
   const rows = await db
@@ -175,15 +183,8 @@ export function availableMonths(txns: EnrichedTxn[]): string[] {
   return Array.from(set).sort().reverse()
 }
 
-export function anchorMonth(txns: EnrichedTxn[]): string | null {
-  // Synthetic goal rows are dated by owner action, not by an imported statement,
-  // so they don't prove a month has real data — anchor on imported rows only
-  // (falling back to synthetic ones if that's all there is).
-  const real = txns.filter((t) => !t.synthetic)
-  const pool = real.length > 0 ? real : txns
-  if (pool.length === 0) return null
-  return pool.reduce((max, t) => (t.txnDate > max ? t.txnDate : max), pool[0].txnDate).slice(0, 7)
-}
+// Anchor logic (incl. the manual month close) lives in the DB-free anchor module.
+export { anchorMonth, dataAnchorMonth }
 
 /**
  * Net (income − spend) over the inclusive [startYm, endYm] month range, matching
