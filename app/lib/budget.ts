@@ -136,7 +136,14 @@ export type BudgetData = {
   ytdNet: number
   categories: BudgetCategory[]
   /** Budget-vs-real chart data over the calendar year (Jan..Dec). */
-  monthly: { labels: string[]; realSpend: number[]; cumulativeNet: (number | null)[] }
+  monthly: {
+    labels: string[]
+    realSpend: number[]
+    cumulativeNet: (number | null)[]
+    /** Per month: goal money moved back into net (`goalReturnsIn`) — a lump the
+     *  net-$0 pace must not average in. */
+    goalReturns: number[]
+  }
   /** 0-based index of the anchor month within the year (Jun = 5). */
   currentMonthIndex: number
   /** Monthly all-in cap B (income + (completedBaseline − target)/monthsRemaining). */
@@ -181,6 +188,23 @@ function netSpendOver(all: EnrichedTxn[], months: Set<string>, catName: string):
  * to) left every refund invisible to the net — money back that the trajectory
  * never credited. Card payments are already excluded upstream (`isPayment`).
  */
+/**
+ * Goal money returned to the year's net in `ym`: synthetic `Goal Spend` income
+ * written by "Move money → Net-Zero" (or a goal Spend left in the default
+ * bucket). It's a one-off lump, not part of the household's monthly pace, so the
+ * net-$0 projection takes it at face value and keeps it out of the pace average.
+ * "Pay with goal" rows use the purchase's own category and are not counted.
+ */
+export function goalReturnsIn(all: EnrichedTxn[], ym: string): number {
+  return round2(
+    -sum(
+      all
+        .filter((t) => t.synthetic && t.flow === 'income' && t.categoryName === 'Goal Spend' && monthKey(t.txnDate) === ym)
+        .map((t) => t.amount),
+    ),
+  )
+}
+
 function spendOver(all: EnrichedTxn[], months: Set<string>, catName?: string): number {
   return sum(
     all
@@ -283,9 +307,11 @@ export function projectNetZeroDate(all: EnrichedTxn[], asOfYm: string): NetZeroP
   for (let m = anchorMonthNum; m >= 1 && paceMonths.length < 3; m--) {
     paceMonths.push(`${year}-${String(m).padStart(2, '0')}`)
   }
+  // Goal money moved back into net is a one-off lump, not pace (see goalReturnsIn).
   const pace = round2(
     paceMonths.reduce(
-      (s, ym) => s + incomeOver(all, new Set([ym]), () => true) - spendOver(all, new Set([ym])),
+      (s, ym) =>
+        s + incomeOver(all, new Set([ym]), () => true) - spendOver(all, new Set([ym])) - goalReturnsIn(all, ym),
       0,
     ) / paceMonths.length,
   )
@@ -535,7 +561,7 @@ export function computeBudget(
     return {
       hasData: false, anchor: null, year: '', monthsRemaining: 0, anchorAsOfDay: 0, anchorDaysInMonth: 0, periodMode, targetNet,
       income: 0, completedBaseline: 0, ytdNet: 0, categories: [],
-      monthly: { labels: [], realSpend: [], cumulativeNet: [] }, currentMonthIndex: 0,
+      monthly: { labels: [], realSpend: [], cumulativeNet: [], goalReturns: [] }, currentMonthIndex: 0,
       monthlyCap: 0, unavoidable: { total: 0, lines: [] },
       seasonalProposal: { month: '', lines: [], summaryPoints: [] }, budgetedMonth,
     }
@@ -666,6 +692,7 @@ export function computeBudget(
     running += net
     return round2(running)
   })
+  const goalReturns = labels.map((ym) => goalReturnsIn(all, ym))
 
   // This-month unavoidable spend, projected from history (actual once posted).
   const unavoidable = monthlyUnavoidable(all, rules, anchor, FIXED_CATEGORIES)
@@ -686,7 +713,7 @@ export function computeBudget(
     completedBaseline,
     ytdNet,
     categories,
-    monthly: { labels, realSpend, cumulativeNet },
+    monthly: { labels, realSpend, cumulativeNet, goalReturns },
     currentMonthIndex: anchorMonthNum - 1,
     monthlyCap: round2(B),
     unavoidable,

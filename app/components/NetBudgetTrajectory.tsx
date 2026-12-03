@@ -17,6 +17,7 @@ export function NetBudgetTrajectory({
   onTrack,
   asOfDay,
   daysInMonth,
+  goalReturns = [],
 }: {
   labels: string[]
   cumulativeNet: (number | null)[]
@@ -29,6 +30,9 @@ export function NetBudgetTrajectory({
       the in-progress point ("day 5 of 31"), which is otherwise misread as a bad month. */
   asOfDay?: number
   daysInMonth?: number
+  /** Per month: goal money moved back into net (e.g. Travel → Net-Zero). A
+      one-off lump: taken at face value, never averaged into the pace. */
+  goalReturns?: number[]
 }) {
   const width = 640
   const height = 200
@@ -60,9 +64,10 @@ export function NetBudgetTrajectory({
   // a 3-paycheque month) from swinging the forecast by years.
   const completed = actual.filter((p) => p.i <= lastCompleted)
   const anchorPt = completed.at(-1) ?? null
+  const returnsAt = (i: number) => goalReturns[i] ?? 0
   const deltas: number[] = []
   for (let k = completed.length - 1; k > 0 && deltas.length < 3; k--) {
-    deltas.push(completed[k].v - completed[k - 1].v)
+    deltas.push(completed[k].v - completed[k - 1].v - returnsAt(completed[k].i))
   }
   const pace = deltas.length ? deltas.reduce((s, d) => s + d, 0) / deltas.length : null
   const paceMonths = deltas.length
@@ -81,14 +86,20 @@ export function NetBudgetTrajectory({
     currentNet >= band ? 'var(--positive)' : currentNet <= -band ? 'var(--negative)' : 'var(--warning)'
 
   // "At this pace" — extend the averaged pace from the last completed month to $0.
+  // Goal money already moved back into net this month (Travel → Net-Zero) is a
+  // known lump, so the projection starts from the closed month PLUS it; without
+  // this the badge ignored a $3k move until the month closed.
+  const openReturns = partial ? returnsAt(partial.i) : 0
+  const projStart = anchorPt ? anchorPt.v + openReturns : null
   let zeroLabel: string | null = null
   let zeroI: number | null = null
-  if (anchorPt && pace !== null && pace > 0 && anchorPt.v < 0) {
-    const monthsToZero = -anchorPt.v / pace
+  if (anchorPt && projStart !== null && pace !== null && pace > 0) {
+    const monthsToZero = Math.max(0, -projStart) / pace
     if (monthsToZero <= 600) {
       zeroI = anchorPt.i + monthsToZero
       const [ly, lm] = labels[anchorPt.i].split('-').map(Number)
-      const total = ly * 12 + (lm - 1) + Math.ceil(monthsToZero)
+      // At least the month after the anchor: the closed month can't be the answer.
+      const total = ly * 12 + (lm - 1) + Math.max(1, Math.ceil(monthsToZero))
       zeroLabel = formatMonth(`${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, '0')}`)
     }
   }
@@ -121,10 +132,13 @@ export function NetBudgetTrajectory({
   const guideColor = onTrack ? 'var(--positive)' : 'var(--negative)'
   const toPts = (ps: { i: number; v: number }[]) => ps.map((p) => `${x(p.i)},${y(p.v)}`).join(' ')
 
-  // Projection ray from the latest point toward $0, clamped to the chart's right edge.
+  // Projection ray from the last closed month toward $0, clamped to the chart's
+  // right edge. Any goal money returned this month lifts the whole ray.
   const projEndI = zeroI === null ? null : Math.min(zeroI, n - 1)
   const projEndV =
-    anchorPt && pace !== null && projEndI !== null ? anchorPt.v + (projEndI - anchorPt.i) * pace : null
+    projStart !== null && anchorPt && pace !== null && projEndI !== null
+      ? projStart + (projEndI - anchorPt.i) * pace
+      : null
 
   // Split the actual line into green (positive) and red (negative) segments,
   // breaking exactly where it crosses $0.
@@ -203,11 +217,14 @@ export function NetBudgetTrajectory({
           strokeLinejoin="round"
         />
         {anchorPt && projEndI !== null && projEndV !== null && (
-          <line
-            x1={x(anchorPt.i)}
-            y1={y(anchorPt.v)}
-            x2={x(projEndI)}
-            y2={y(projEndV)}
+          <polyline
+            points={
+              // The returned lump lands in the open month, so bend the ray there.
+              openReturns > 0 && partial && projStart !== null && pace !== null && projEndI > partial.i
+                ? `${x(anchorPt.i)},${y(anchorPt.v)} ${x(partial.i)},${y(projStart + (partial.i - anchorPt.i) * pace)} ${x(projEndI)},${y(projEndV)}`
+                : `${x(anchorPt.i)},${y(anchorPt.v)} ${x(projEndI)},${y(projEndV)}`
+            }
+            fill="none"
             stroke={netColor}
             strokeWidth={1.5}
             strokeDasharray="2 3"

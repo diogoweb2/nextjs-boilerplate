@@ -692,8 +692,16 @@ the last point is the **in-progress month**, labelled "Current net (month in pro
   extrapolating it claimed "net $0 by Aug 2026" in mid-Jul 2026 off a `-$3,533` July that closed at
   `-$8,047`. A single completed month is also too swingy (one heavy-bill month moves the crossing by
   years), hence the 3-month mean. The badge names the window (`At this pace (3-mo avg)`).
+- **Goal money moved back into net counts at face value, never in the pace.** `goalReturnsIn`
+  (`app/lib/budget.ts`) = synthetic (`goal:…`) income in the **`Goal Spend`** category — what
+  "Move money → Net-Zero" writes (also a goal Spend left in the default bucket). It's a known
+  one-off lump, so: (1) each pace month's delta subtracts that month's returns, and (2) the
+  projection starts from the last closed month **plus** the open month's returns. "Pay with goal"
+  rows use the purchase's category and are not counted. Before this, moving $3,054 Travel →
+  Net-Zero on Dec 3 2026 lifted the headline to −$623 while the badge still read "net $0 by Jun
+  2027" off November's −$3,595; now it reads Dec 2026 (−$541 left vs a $573/mo pace).
 - The dashed projection ray therefore starts at the **last completed** month's dot, not the live
-  one. Before any month has closed (January) there's no pace: the badge reads "too early to project".
+  one (bending at the open month when goal money was returned in it). Before any month has closed (January) there's no pace: the badge reads "too early to project".
 - **The in-progress point is drawn as in-progress**: dashed + faded final segment, hollow dot, a
   "… so far" value label, a legend note, and a sub-line under the headline reading
   `Aug 2026 so far −$682 · day 5 of 31` (`asOfDay` / `daysInMonth` = `budget.anchorAsOfDay` /

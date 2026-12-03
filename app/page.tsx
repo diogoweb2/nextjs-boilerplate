@@ -734,6 +734,7 @@ export default async function Home({
                 monthsRemaining={budget.monthsRemaining}
                 asOfDay={budget.anchorAsOfDay}
                 daysInMonth={budget.anchorDaysInMonth}
+                goalReturns={budget.monthly.goalReturns}
                 onTrack={budget.completedBaseline + budget.monthsRemaining * (budget.income - budget.categories.reduce((s, c) => s + c.goal, 0)) >= budget.targetNet - 0.5}
                   />
                   <PlansOutstandingStrip plans={paymentPlanList} curMonth={planMonth} />
