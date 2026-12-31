@@ -1246,6 +1246,128 @@ export const paymentPlanDismissals = pgTable(
   (t) => [uniqueIndex('payment_plan_dismissals_unique_idx').on(t.planId, t.transactionId)]
 )
 
+// ---------------------------------------------------------------------------
+// Funding (BUSINESS_RULES.md §30) — money given for one purpose (a program,
+// a grant) that must be spent on it and proven with receipts. Fund money and
+// what it paid for stay out of the household's own income and spend.
+// ---------------------------------------------------------------------------
+
+/**
+ * One fund = one funding period (e.g. a year's allocation). `approved_total` is
+ * what the program granted for the period; the money itself can arrive in
+ * several payments (tagged deposits). Charges are covered up to
+ * max(approved, received); anything beyond counts as normal spending.
+ */
+export const funds = pgTable('funds', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  emoji: text('emoji').notNull().default('💙'),
+  color: text('color').notNull().default('#3b82f6'),
+  // What the program approved for the whole period (null = only what arrived).
+  approvedTotal: numeric('approved_total', { precision: 10, scale: 2 }),
+  // Spending window from the funding agreement (inclusive).
+  startDate: date('start_date').notNull(),
+  spendBy: date('spend_by'),
+  // How long records must be kept after the spending window ends.
+  retentionYears: integer('retention_years').notNull().default(7),
+  // Where the unspent money sits. A chequing account → it is held back from the
+  // emergency fund and safe-to-move; 'elsewhere' = an account the app doesn't track.
+  heldIn: text('held_in', { enum: ['scotia', 'tangerine', 'elsewhere'] })
+    .notNull()
+    .default('scotia'),
+  note: text('note'),
+  archived: boolean('archived').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+/**
+ * A transaction tagged to a fund: a deposit of fund money (`funding`) or
+ * something the fund paid for (`spend`, refunds negative). A transaction sits in
+ * at most one fund. The date/label/amount snapshot keeps the record (and its
+ * receipts) meaningful if the transaction is ever deleted (undone import:
+ * `transaction_id` → null, re-linked by `external_id` when it comes back).
+ */
+export const fundItems = pgTable(
+  'fund_items',
+  {
+    id: serial('id').primaryKey(),
+    fundId: integer('fund_id')
+      .notNull()
+      .references(() => funds.id, { onDelete: 'restrict' }),
+    transactionId: integer('transaction_id').references(() => transactions.id, { onDelete: 'set null' }),
+    externalId: text('external_id').notNull(),
+    role: text('role', { enum: ['funding', 'spend'] }).notNull(),
+    txnDate: date('txn_date').notNull(),
+    label: text('label').notNull(),
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    // What it paid for, in the owner's words (the expense report's "service").
+    purpose: text('purpose'),
+    note: text('note'),
+    addedVia: text('added_via', { enum: ['manual', 'rule'] })
+      .notNull()
+      .default('manual'),
+    // Auto-tagged by a rule: counts right away, but waits for a human "yes".
+    needsReview: boolean('needs_review').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('fund_items_txn_idx').on(t.transactionId),
+    uniqueIndex('fund_items_external_idx').on(t.externalId),
+    index('fund_items_fund_idx').on(t.fundId),
+  ]
+)
+
+/**
+ * A receipt (photo or PDF) proving a fund item. Stored in the database (base64,
+ * like the Aparecida statements) so it is private behind the app's login and
+ * included in every database dump; the weekly backup also copies each file to
+ * Google Drive and stamps `backed_up_at`. `restrict`: an item with receipts
+ * can't be deleted by accident — records outlive mistakes.
+ */
+export const fundReceipts = pgTable(
+  'fund_receipts',
+  {
+    id: serial('id').primaryKey(),
+    itemId: integer('item_id')
+      .notNull()
+      .references(() => fundItems.id, { onDelete: 'restrict' }),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: text('sha256').notNull(),
+    dataBase64: text('data_base64').notNull(),
+    uploadedAt: timestamp('uploaded_at').defaultNow().notNull(),
+    backedUpAt: timestamp('backed_up_at'),
+  },
+  (t) => [index('fund_receipts_item_idx').on(t.itemId)]
+)
+
+/**
+ * "Always tag this provider": future imports from the merchant are tagged to
+ * the fund (needs_review = true) while the transaction date is inside the
+ * fund's window. Catch-all labels (E-Transfer Out, Other Deposit…) also match
+ * on the bank's own description, plus the exact amount when that description
+ * is generic. `role` keeps deposit rules and charge rules apart.
+ */
+export const fundRules = pgTable(
+  'fund_rules',
+  {
+    id: serial('id').primaryKey(),
+    fundId: integer('fund_id')
+      .notNull()
+      .references(() => funds.id, { onDelete: 'cascade' }),
+    merchantId: integer('merchant_id')
+      .notNull()
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    role: text('role', { enum: ['funding', 'spend'] }).notNull(),
+    description: text('description'),
+    amount: numeric('amount', { precision: 10, scale: 2 }),
+    purpose: text('purpose'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('fund_rules_merchant_idx').on(t.merchantId)]
+)
+
 export const categoriesRelations = relations(categories, ({ many }) => ({
   merchants: many(merchants),
   transactions: many(transactions),

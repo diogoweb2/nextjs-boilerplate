@@ -17,6 +17,7 @@ import {
   loadGiftCardOptions,
   loadGiftCardLoadsByTxn,
 } from '@/app/actions/goals'
+import { loadFundOptions, loadFundTagsByTxn } from '@/app/actions/funds'
 
 export const dynamic = 'force-dynamic'
 
@@ -89,6 +90,8 @@ export default async function TransactionsPage({
     giftCardOptions,
     giftCardLoadsByTxn,
     planByTxn,
+    fundOptions,
+    fundTags,
   ] = await Promise.all([
     loadProjectsForPicker(),
     loadProjectMemberships(),
@@ -98,7 +101,10 @@ export default async function TransactionsPage({
     loadGiftCardOptions(),
     loadGiftCardLoadsByTxn(),
     loadPlanMemberships(),
+    loadFundOptions(),
+    loadFundTagsByTxn(),
   ])
+  const fundByTxn = Object.fromEntries(fundTags)
   const amountRuleSet = new Set(amountRuleRows.map((r) => `${r.merchantId}:${r.amount}`))
 
   const catMap = new Map(catRows.map((c) => [c.id, c]))
@@ -260,6 +266,8 @@ export default async function TransactionsPage({
           goalFilterOptions={goalFilterOptions}
           activeGoalFilter={goalFilterId}
           planByTxn={planByTxn}
+          fundOptions={fundOptions}
+          fundByTxn={fundByTxn}
           initialQuery={rawQuery ?? ''}
           initialCategoryFilter={
             category

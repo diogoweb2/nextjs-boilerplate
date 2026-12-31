@@ -27,6 +27,7 @@ import {
   goalEntries,
   projects,
   projectTransactions,
+  fundItems,
 } from '@/db/schema'
 import { torontoTodayIso } from '@/app/lib/anchor'
 import {
@@ -186,7 +187,7 @@ export async function loadTxnFacts(txnIds: number[]): Promise<Map<number, TxnFac
   const out = new Map<number, TxnFacts>()
   const ids = [...new Set(txnIds)].filter((n) => Number.isInteger(n) && n > 0)
   if (ids.length === 0) return out
-  const [rows, paid, existing] = await Promise.all([
+  const [rows, paid, existing, funded] = await Promise.all([
     db
       .select({
         id: transactions.id,
@@ -208,8 +209,13 @@ export async function loadTxnFacts(txnIds: number[]): Promise<Map<number, TxnFac
       .select({ txnId: paymentPlanItems.transactionId, planId: paymentPlanItems.planId })
       .from(paymentPlanItems)
       .where(inArray(paymentPlanItems.transactionId, ids)),
+    db
+      .select({ txnId: fundItems.transactionId, fundId: fundItems.fundId })
+      .from(fundItems)
+      .where(inArray(fundItems.transactionId, ids)),
   ])
   const planByTxn = new Map(existing.map((e) => [e.txnId!, e.planId]))
+  const fundByTxn = new Map(funded.map((e) => [e.txnId!, e.fundId]))
   for (const r of rows) {
     out.set(r.id, {
       id: r.id,
@@ -223,6 +229,7 @@ export async function loadTxnFacts(txnIds: number[]): Promise<Map<number, TxnFac
       categoryId: r.txnCategoryId ?? r.merchantCategoryId ?? null,
       goalPaid: paid.get(r.id) ?? 0,
       planId: planByTxn.get(r.id) ?? null,
+      fundId: fundByTxn.get(r.id) ?? null,
     })
   }
   return out

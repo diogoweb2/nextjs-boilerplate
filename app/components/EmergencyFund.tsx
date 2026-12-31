@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Card, EmptyHint } from '@/app/components/AppShell'
@@ -136,6 +137,20 @@ export function EmergencyFund({ data }: { data: EmergencyFundData }) {
               </div>
             )
           })}
+          {data.restricted.map((r) => (
+            <div key={`fund-${r.fundId}`} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              <div className="min-w-0">
+                <span className="font-medium">
+                  {r.emoji} {r.name} money in {r.account === 'scotia' ? 'Scotia' : 'Tangerine'}
+                </span>
+                <span className="ml-2 tabular-nums text-[var(--muted)]">−{formatCurrency(r.amount)}</span>
+                <span className="ml-2 text-xs text-[var(--muted)]">held for its purpose — not counted</span>
+              </div>
+              <Link href="/funding" className="text-xs text-[var(--muted)] hover:text-[var(--foreground)]">
+                Funding →
+              </Link>
+            </div>
+          ))}
         </div>
 
         {data.effectiveTfsaMode === 'crash_adjusted' && (

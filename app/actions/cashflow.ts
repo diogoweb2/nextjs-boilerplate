@@ -10,6 +10,7 @@ import { loadRawFlows } from '@/app/lib/analytics'
 import { FIXED_CATEGORIES } from '@/app/lib/budget'
 import { loadProjectionRules } from '@/app/actions/projection'
 import { loadEmergencyFund, loadOutstandingByCard } from '@/app/actions/emergency'
+import { restrictedByAccount } from '@/app/lib/funds'
 import {
   inferSchedule,
   applyOverrides,
@@ -83,7 +84,10 @@ export async function loadCashflowConfig(): Promise<CashflowConfig> {
 export type CashflowAccountPlan = {
   account: Account
   label: string
+  /** The household's own money: the bank balance minus unspent fund money held there (§30). */
   balance: number
+  /** Fund money sitting in this account (already taken out of `balance`). */
+  heldForFunds: number
   buffer: number
   events: ScheduledEvent[]
 }
@@ -124,7 +128,9 @@ export async function loadCashflowPlan(): Promise<CashflowPlan> {
   const today = todayIso()
   const cats = catRows.map((c) => ({ name: c.name, kind: c.kind }))
   const inferred = inferSchedule(
-    all,
+    // Fund deposits and what a fund pays for (§30) are the fund's money, not the
+    // household's pay or bills — the unspent part is held back from the balance.
+    all.filter((t) => !t.fund),
     cats,
     rules,
     outstandingByCard,
@@ -135,7 +141,9 @@ export async function loadCashflowPlan(): Promise<CashflowPlan> {
     config.ccPendingBuffer,
   )
   const events = applyOverrides(inferred, config.overrides, today)
-  const balanceOf = (account: Account) => fund.accounts.find((a) => a.source === account)?.balance ?? 0
+  const held = restrictedByAccount(fund.restricted)
+  const balanceOf = (account: Account) =>
+    Math.round(((fund.accounts.find((a) => a.source === account)?.balance ?? 0) - held[account]) * 100) / 100
 
   return {
     hasData: fund.hasData,
@@ -144,6 +152,7 @@ export async function loadCashflowPlan(): Promise<CashflowPlan> {
       account,
       label: ACCOUNT_LABELS[account],
       balance: balanceOf(account),
+      heldForFunds: held[account],
       buffer: config.buffers[account] ?? 0,
       events: events.filter((e) => e.account === account),
     })),

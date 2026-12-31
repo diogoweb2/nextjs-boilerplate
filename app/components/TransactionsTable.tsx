@@ -34,6 +34,7 @@ import type { CategoryOption } from '@/app/components/MerchantsManager'
 import { SuggestNameButton } from '@/app/components/MerchantNameAi'
 import type { PlanPickerItem } from '@/app/actions/payment-plans'
 import { PaymentPlanDialog, type PlanDialogDone } from '@/app/components/PaymentPlanDialog'
+import { FundBadge, FundTagForm, FundTaggedActions, type FundOption, type FundTag } from '@/app/components/FundTagForm'
 
 /**
  * Row label. Goal moves all share one payee ("Goal Funding" / "Goal Withdrawal")
@@ -89,6 +90,8 @@ export function TransactionsTable({
   activeGoalFilter = null,
   aiNames = false,
   planByTxn = {},
+  fundOptions = [],
+  fundByTxn = {},
 }: {
   transactions: TxnRow[]
   categories: CategoryOption[]
@@ -110,6 +113,10 @@ export function TransactionsTable({
   activeGoalFilter?: number | null
   /** Transactions moved into a payment plan (§29), keyed by transaction id. */
   planByTxn?: Record<number, PlanPickerItem>
+  /** Active funds for "Mark as <fund>" (BUSINESS_RULES.md §30). */
+  fundOptions?: FundOption[]
+  /** Fund tag per transaction id (badge + receipt status). */
+  fundByTxn?: Record<number, FundTag>
 }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
@@ -337,6 +344,8 @@ export function TransactionsTable({
             onToggleSelect={() => toggleSelect(t.id)}
             memberships={membershipsByTxn[t.id] ?? []}
             plan={planByTxn[t.id] ?? null}
+            fund={fundByTxn[t.id] ?? null}
+            fundOptions={fundOptions}
             goalOptions={goalOptions}
             goalPayments={goalPaymentsByTxn[t.id] ?? []}
             giftCardOptions={giftCardOptions}
@@ -534,6 +543,8 @@ function TxnRowView({
   onToggleSelect,
   memberships,
   plan,
+  fund,
+  fundOptions,
   onCategory,
   onFlags,
   onAnnual,
@@ -560,6 +571,8 @@ function TxnRowView({
   onToggleSelect: () => void
   memberships: ProjectPickerItem[]
   plan: PlanPickerItem | null
+  fund: FundTag | null
+  fundOptions: FundOption[]
   onCategory: (categoryId: number | null) => void
   onFlags: (flags: { isRecurring?: boolean | null; isSpecial?: boolean | null }) => void
   /** Toggle the merchant's yearly-billing declaration (applies to all its txns). */
@@ -582,7 +595,18 @@ function TxnRowView({
   const [splitting, setSplitting] = useState(false)
   const [payingWithGoal, setPayingWithGoal] = useState(false)
   const [loadingGiftCard, setLoadingGiftCard] = useState(false)
+  const [taggingFund, setTaggingFund] = useState(false)
   const [noteValue, setNoteValue] = useState(t.note ?? '')
+  // Fund money in, or a charge a fund pays for (§30). Never a card payment, a
+  // goal row, an internal transfer out, or a row already in a payment plan.
+  const fundTaggable =
+    fundOptions.length > 0 &&
+    !fund &&
+    !plan &&
+    !t.isPayment &&
+    t.source !== 'manual' &&
+    Math.abs(t.amount) > 0.004 &&
+    (t.flow === 'expense' || t.amount < 0)
 
   // Goal money can only cover a real expense — never income, an internal
   // transfer, a card payment, or one of the synthetic goal rows themselves.
@@ -685,6 +709,7 @@ function TxnRowView({
                 {plan.emoji} In plan: {plan.name}
               </a>
             )}
+            {fund && <FundBadge tag={fund} />}
           </div>
           <span className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted)]">
             <span
@@ -878,6 +903,20 @@ function TxnRowView({
               ↩ Undo {p.goalEmoji} {p.goalName}
             </button>
           ))}
+          {fund && <FundTaggedActions tag={fund} />}
+          {fundTaggable && (
+            <button
+              onClick={() => setTaggingFund((v) => !v)}
+              title="Money from a program for one purpose: it leaves your income/spending and needs a receipt"
+              className={`rounded-md px-2 py-1 text-xs font-medium ${
+                taggingFund ? 'bg-blue-500/15 text-blue-500' : 'text-blue-500 hover:bg-blue-500/10'
+              }`}
+            >
+              {fundOptions.length === 1
+                ? `${fundOptions[0].emoji} Mark as ${fundOptions[0].name}`
+                : '💙 Mark as fund'}
+            </button>
+          )}
           {t.isSplitParent && (
             <button
               onClick={onUnsplit}
@@ -898,6 +937,10 @@ function TxnRowView({
             {t.rawDescription}
           </span>
         </div>
+      )}
+
+      {expanded && taggingFund && !fund && (
+        <FundTagForm txnId={t.id} funds={fundOptions} onCancel={() => setTaggingFund(false)} />
       )}
 
       {expanded && payingWithGoal && (

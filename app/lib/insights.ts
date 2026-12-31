@@ -138,8 +138,10 @@ export function buildInsights(
   const seenBefore = new Set(beforeCur.map((t) => t.merchantName))
   const newMerchMap = new Map<string, number>()
   for (const t of cur) {
-    // A payment-plan instalment's virtual payee is never a "new merchant".
+    // A payment-plan instalment's virtual payee is never a "new merchant", and
+    // neither is a provider a fund pays for in full (§30) — $0 in the budget.
     if (t.plan) continue
+    if (t.fund && t.amount === 0) continue
     if (!seenBefore.has(t.merchantName)) {
       newMerchMap.set(t.merchantName, (newMerchMap.get(t.merchantName) ?? 0) + t.amount)
     }

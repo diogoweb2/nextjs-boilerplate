@@ -3,7 +3,8 @@
 #
 # Dumps the whole Neon Postgres DB with pg_dump's custom, zlib-compressed format
 # (-Fc -Z 9 -- already compressed, no separate gzip needed), uploads it to a
-# dedicated Drive folder via rclone, prunes to the last N archives, then reports
+# dedicated Drive folder via rclone, prunes to the last N archives, copies the
+# funding receipts + expense reports as plain files (never pruned), then reports
 # the outcome to the app (/api/backup-status) so a stale/broken backup surfaces
 # as a dashboard banner. See sync/backup/README.md.
 #
@@ -16,6 +17,8 @@ REPO="$(cd "$DIR/../.." && pwd)"
 
 PG_DUMP="${PG_DUMP:-/opt/homebrew/opt/libpq/bin/pg_dump}"
 RCLONE="${RCLONE:-/opt/homebrew/bin/rclone}"
+NODE="${NODE:-$HOME/.local/share/fnm/aliases/default/bin/node}"
+TSX="$REPO/node_modules/tsx/dist/cli.mjs"
 REMOTE="${BACKUP_REMOTE:-gdrive:BudgetBackups}"
 KEEP="${BACKUP_KEEP:-12}"
 TMP="$HOME/Library/Application Support/budget-sync/tmp"
@@ -61,5 +64,17 @@ echo "[backup] pruning to last $KEEP archives..."
   done
 
 rm -f "$OUT"
+
+# Funding records (BUSINESS_RULES.md §30): every receipt as a plain file plus the
+# expense report, in gdrive:BudgetBackups/Funding/ -- add/update only, never
+# pruned (records must outlive the 12-dump window). No funds -> no-op.
+echo "[backup] exporting funding receipts..."
+if [ -x "$NODE" ] && [ -f "$TSX" ]; then
+  (cd "$REPO" && RCLONE="$RCLONE" BACKUP_REMOTE="$REMOTE" "$NODE" "$TSX" "$DIR/fund-export.ts") ||
+    fail "database dump uploaded, but the funding receipts export to Drive failed"
+else
+  fail "database dump uploaded, but node/tsx not found for the funding receipts export ($NODE)"
+fi
+
 echo "[backup] complete: $NAME"
 bash "$DIR/report-status.sh" ok "$NAME" "$SIZE" "" || true

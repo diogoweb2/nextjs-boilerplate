@@ -618,6 +618,8 @@ export type TxnFacts = {
   goalPaid: number
   /** The plan it already sits in, if any. */
   planId: number | null
+  /** Tagged to a fund (§30) — the fund pays for it, so it can't be spread too. */
+  fundId?: number | null
 }
 
 /** How an item got into its plan (`payment_plan_items.added_via`). */
@@ -641,6 +643,7 @@ export function ineligibleReason(f: TxnFacts | undefined, targetPlanId: number |
   if (f.synthetic) return 'an app-generated goal row'
   if (toCents(f.amount) === 0) return 'a $0 row'
   if (f.planId != null && f.planId !== targetPlanId) return 'already in another plan'
+  if (f.fundId != null) return 'paid by a fund'
   return null
 }
 

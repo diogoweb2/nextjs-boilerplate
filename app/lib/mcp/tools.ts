@@ -3,6 +3,9 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { getPersonNames } from '@/app/lib/cardholders'
 import { loadPlanLedger, currentPlanMonth } from '@/app/lib/payment-plans-store'
+import { loadFundLedger } from '@/app/lib/funds-store'
+import { summarizeFund } from '@/app/lib/funds'
+import { torontoTodayIso } from '@/app/lib/anchor'
 import { computeSchedule } from '@/app/lib/payment-plans'
 
 /**
@@ -34,6 +37,7 @@ Conventions:
 - Bank e-transfers out appear as merchant "E-Transfer Out" with no payee name; identify them by amount/date/note.
 - Cardholder (who paid) only exists for credit-card rows.
 - Payment plans: the app can move big charges into a plan and count them later in monthly instalments (budget timing only — the card was charged normally). Transactions and summaries here are AS POSTED; the app's dashboard/budget instead drop planned charges from their month and add each month's instalment. get_budget_context lists the plans so you can reconcile the two.
+- Funding: some deposits and charges are tagged to a fund (money given for one purpose, e.g. a program grant, that must be spent on it and proven with receipts). The app's dashboard/budget leave fund money out of income, the part a fund pays for out of spending, and unspent fund money out of the emergency fund and net worth. Transactions and summaries here are AS POSTED; get_budget_context lists each fund with its totals and transaction ids.
 Start with get_budget_context to see data freshness, categories and balances; use search_transactions for "did I pay X" questions; summarize_spending for totals/trends; run_readonly_sql only when the other tools cannot answer.`
 
 export { SERVER_INSTRUCTIONS }
@@ -168,15 +172,43 @@ async function paymentPlanContext(): Promise<Json[]> {
   })
 }
 
+/** Funds (§30): totals, deadline and receipt status, so answers can reconcile with the dashboard. */
+async function fundContext(): Promise<Json[]> {
+  const ledger = await loadFundLedger()
+  const today = torontoTodayIso()
+  return ledger.funds.map((f) => {
+    const s = summarizeFund(f, ledger.items, today)
+    const mine = ledger.items.filter((i) => i.fundId === f.id)
+    return {
+      name: f.name,
+      archived: f.archived,
+      approved_total: s.approved,
+      received: s.received,
+      spent_by_fund: s.spent,
+      left_to_spend: s.leftToSpend,
+      still_to_come: s.toCome,
+      start_date: f.startDate,
+      spend_by: f.spendBy,
+      days_left: s.daysLeft,
+      keep_records_until: s.keepUntil,
+      receipts_missing: s.missingReceipts.length,
+      unspent_held_in: f.heldIn,
+      deposit_transaction_ids: mine.filter((i) => i.role === 'funding').map((i) => i.transactionId),
+      spend_transaction_ids: mine.filter((i) => i.role === 'spend').map((i) => i.transactionId),
+    }
+  })
+}
+
 async function getBudgetContext(): Promise<ToolResult> {
   const { selfName, partnerName } = getPersonNames()
-  const [freshness, cats, balances, syncs, plans] = await Promise.all([
+  const [freshness, cats, balances, syncs, plans, fundList] = await Promise.all([
     rows(sql`SELECT source, min(txn_date)::text AS first_txn, max(txn_date)::text AS last_txn, count(*)::int AS rows
              FROM transactions GROUP BY source ORDER BY source`),
     rows(sql`SELECT name, kind, bucket FROM categories ORDER BY kind, name`),
     rows(sql`SELECT source, balance::float AS balance, captured_at FROM live_balances ORDER BY source`),
     rows(sql`SELECT source, status, last_run_at, last_success_at FROM sync_runs ORDER BY source`),
     paymentPlanContext(),
+    fundContext(),
   ])
   return ok({
     today: new Date().toISOString().slice(0, 10),
@@ -197,6 +229,11 @@ async function getBudgetContext(): Promise<ToolResult> {
       note:
         'Charges listed here count in the app as monthly instalments (in the plan category) instead of in the month they were paid. Transaction/summary tools report them as posted.',
       plans,
+    },
+    funds: {
+      note:
+        'Deposits and charges tagged to a fund are not the household’s own income/spending in the app (a charge past what the fund covers still counts). Transaction/summary tools report them as posted.',
+      funds: fundList,
     },
   })
 }

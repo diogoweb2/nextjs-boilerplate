@@ -29,6 +29,7 @@ const TAG_STYLE: Record<SearchTag, { label: string; className: string }> = {
   project: { label: 'project', className: 'bg-violet-500/15 text-violet-500' },
   goal: { label: 'goal', className: 'bg-amber-500/15 text-amber-500' },
   plan: { label: 'plan', className: 'bg-teal-500/15 text-teal-500' },
+  fund: { label: 'fund', className: 'bg-blue-500/15 text-blue-500' },
 }
 
 const MAX_FEATURES = 6

@@ -27,6 +27,8 @@ import {
   type FundSource,
   type AccountBalance,
 } from '@/app/lib/emergency'
+import { restrictedLines, restrictedTotalAsOf, type RestrictedLine } from '@/app/lib/funds'
+import { loadFundLedger } from '@/app/lib/funds-store'
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10)
@@ -324,6 +326,10 @@ export type EmergencyFundData = {
   cashReserveAvailable: boolean
   /** Why the chosen mode was overridden (null when the choice was honoured). */
   tfsaModeReason: string | null
+  /** Unspent fund money (BUSINESS_RULES.md §30) sitting in the chequing accounts.
+   *  It isn't the household's, so `total` and `series` already leave it out;
+   *  `accounts` keep the real bank balances. */
+  restricted: RestrictedLine[]
 }
 
 export async function loadEmergencyFund(): Promise<EmergencyFundData> {
@@ -331,11 +337,12 @@ export async function loadEmergencyFund(): Promise<EmergencyFundData> {
     const { demoEmergencyFund } = await import('@/app/lib/demo-data')
     return demoEmergencyFund()
   }
-  const [bankSnaps, tfsa, flows, config] = await Promise.all([
+  const [bankSnaps, tfsa, flows, config, fundLedger] = await Promise.all([
     loadSnapshots(),
     loadTfsaFundSnapshots(),
     loadBankFlows(),
     getEmergencyConfig(),
+    loadFundLedger(),
   ])
   // "Cash reserve" needs an actual cash-equivalent holding; if chosen but none
   // exists, fall back to the crash-adjusted whole TFSA (the safe default).
@@ -351,11 +358,24 @@ export async function loadEmergencyFund(): Promise<EmergencyFundData> {
   const snaps = [...bankSnaps, ...tfsaSnaps]
   const dates = [...flows.map((f) => f.txnDate), ...snaps.map((s) => s.occurredAt), todayIso()]
   const asOfYm = dates.reduce((max, d) => (d > max ? d : max), dates[0]).slice(0, 7)
+  // Fund money in the bank is held for its purpose, never an emergency cushion.
+  const today = todayIso()
+  const restricted = restrictedLines(fundLedger, today)
+  const held = restricted.reduce((s, l) => s + l.amount, 0)
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const series = historySeries(snaps, flows, asOfYm).map((p) => {
+    const [y, m] = p.ym.split('-').map(Number)
+    const eom = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+    const asOf = eom < today ? eom : today
+    const minus = restrictedTotalAsOf(fundLedger, asOf)
+    return minus > 0 ? { ...p, total: round2(p.total - minus) } : p
+  })
   return {
     hasData: snaps.length > 0,
-    total: fundTotal(snaps, flows),
+    total: round2(fundTotal(snaps, flows) - held),
     accounts: accountBalances(snaps, flows),
-    series: historySeries(snaps, flows, asOfYm),
+    series,
+    restricted,
     asOfYm,
     tfsaMode: config.tfsaMode,
     effectiveTfsaMode,

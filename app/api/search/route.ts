@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server'
 import { desc, eq, ilike, or, sql, and } from 'drizzle-orm'
 import { db } from '@/db'
-import { categories, goals, merchants, paymentPlans, projects, transactions } from '@/db/schema'
+import { categories, funds, goals, merchants, paymentPlans, projects, transactions } from '@/db/schema'
 import { isDemoSession } from '@/app/lib/demo'
 import type { SearchResult } from '@/app/lib/search-index'
 
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const asAmount = Number(q.replace(/[$,\s]/g, ''))
   const amountQuery = Number.isFinite(asAmount) && asAmount !== 0 ? Math.abs(asAmount) : null
 
-  const [merchantRows, categoryRows, projectRows, goalRows, planRows, txnRows] = await Promise.all([
+  const [merchantRows, categoryRows, projectRows, goalRows, planRows, txnRows, fundRows] = await Promise.all([
     db
       .select({ id: merchants.id, name: merchants.name, categoryName: categories.name })
       .from(merchants)
@@ -85,9 +85,21 @@ export async function GET(request: NextRequest): Promise<Response> {
       )
       .orderBy(desc(transactions.txnDate))
       .limit(8),
+    db
+      .select({ id: funds.id, name: funds.name, emoji: funds.emoji, archived: funds.archived })
+      .from(funds)
+      .where(ilike(funds.name, pattern))
+      .orderBy(funds.archived, desc(funds.startDate))
+      .limit(4),
   ])
 
   const results: SearchResult[] = [
+    ...fundRows.map((f) => ({
+      tag: 'fund' as const,
+      label: `${f.emoji} ${f.name}`,
+      sublabel: f.archived ? 'Fund (archived)' : 'Fund — ledger & receipts',
+      href: `/funding/${f.id}`,
+    })),
     ...merchantRows.map((m) => ({
       tag: 'merchant' as const,
       label: m.name,

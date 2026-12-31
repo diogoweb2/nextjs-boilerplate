@@ -24,6 +24,8 @@ import { maybeTriggerDigest } from '@/app/lib/digest'
 import { AMBIGUOUS_MERCHANTS, pinAmbiguousMerchantsToOther } from '@/app/lib/ambiguous-merchants'
 import { applyPlannedSplits } from '@/app/lib/planned-splits'
 import { runPaymentPlanSweep } from '@/app/lib/payment-plans-store'
+import { applyFundRules, notifyFundTags, reconcileFundItems } from '@/app/lib/funds-store'
+import { torontoTodayIso } from '@/app/lib/anchor'
 import { isExtraMortgagePayment } from '@/app/lib/mortgage'
 
 export type ImportResult =
@@ -260,7 +262,26 @@ export async function ingestStatement(
   // excluded from the withdrawal/deposit prompts below.
   await pinAmbiguousMerchantsToOther()
   const remembered = await applyAmountRules(inserted.map((r) => r.id))
-  const unexplained = inserted.map((r) => r.id).filter((id) => !remembered.has(id))
+
+  // Funding (BUSINESS_RULES.md §30): re-attach fund items whose rows just came
+  // back (an undone + redone import), then tag new rows from providers marked
+  // "always tag". A tagged row is explained (fund money / fund spending), so it
+  // never gets a "what was this?" prompt; the owner gets one push to confirm it
+  // and attach the receipt.
+  await reconcileFundItems()
+  const fundTags = await applyFundRules(inserted.map((r) => r.id))
+  const fundTagged = new Set(fundTags.map((n) => n.txnId))
+  if (fundTags.length) {
+    try {
+      after(() => notifyFundTags(fundTags, torontoTodayIso()))
+    } catch {
+      // Outside a request (a script): send it inline instead.
+      await notifyFundTags(fundTags, torontoTodayIso())
+    }
+  }
+  const unexplained = inserted
+    .map((r) => r.id)
+    .filter((id) => !remembered.has(id) && !fundTagged.has(id))
 
   // Queue investment transfers (out), unknown outbound withdrawals (out, e.g. an
   // internal Tangerine↔Scotia transfer), and unknown inbound deposits (in) for the
@@ -270,7 +291,7 @@ export async function ingestStatement(
   // a category and a note, which is not the question a transfer review asks (which
   // goal did this money go to?). Letting it suppress the prompt is how the
   // recurring $900 iTrade transfer ended up silently auto-filed.
-  await createTransferReviews(inserted.map((r) => r.id))
+  await createTransferReviews(inserted.map((r) => r.id).filter((id) => !fundTagged.has(id)))
   await createWithdrawalReviews(unexplained)
   await createInboundReviews(unexplained)
 

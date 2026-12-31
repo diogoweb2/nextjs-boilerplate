@@ -1,9 +1,18 @@
 'use client'
 
+import Link from 'next/link'
 import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { formatCurrency, formatLongDate } from '@/app/lib/format'
 import { resolveTransferReview, type PendingReview, type ReviewAllocation } from '@/app/actions/goals'
+import { tagFundTransaction } from '@/app/actions/funds'
+
+/** Active funds (BUSINESS_RULES.md §30) a deposit or an e-transfer out can belong to. */
+export type ReviewFund = { id: number; name: string; emoji: string }
+
+// Bank labels whose outbound rows are real expenses a fund can pay for (an
+// e-transfer to a therapist). Investment transfers never are.
+const FUNDABLE_OUTBOUND = ['E-Transfer Out', 'Bank Withdrawal', 'Cheque Withdrawal']
 
 type Treatment =
   | 'expense'
@@ -15,6 +24,7 @@ type Treatment =
   | 'ignore'
   | 'transfer'
   | 'dismiss'
+  | 'fund'
 
 const OUTBOUND_TREATMENTS: { value: Treatment; label: string; hint: string }[] = [
   { value: 'expense', label: 'Count as expense', hint: 'Investment spend (default)' },
@@ -41,7 +51,7 @@ const SELECT_CLASS =
  * decision. Stays at the top of the dashboard until the owner says what each
  * transfer was for (allocate to goals, neutral move, extra mortgage, or skip).
  */
-export function TransferReview({ reviews }: { reviews: PendingReview[] }) {
+export function TransferReview({ reviews, funds = [] }: { reviews: PendingReview[]; funds?: ReviewFund[] }) {
   if (reviews.length === 0) return null
   return (
     <section className="card animate-in border-l-4 border-l-[var(--warning)] p-4 sm:p-5">
@@ -53,18 +63,22 @@ export function TransferReview({ reviews }: { reviews: PendingReview[] }) {
       </div>
       <div className="flex flex-col gap-4">
         {reviews.map((r) => (
-          <ReviewRow key={r.id} review={r} />
+          <ReviewRow key={r.id} review={r} funds={funds} />
         ))}
       </div>
     </section>
   )
 }
 
-function ReviewRow({ review }: { review: PendingReview }) {
+function ReviewRow({ review, funds }: { review: PendingReview; funds: ReviewFund[] }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const inbound = review.direction === 'in'
   const treatments = inbound ? INBOUND_TREATMENTS : OUTBOUND_TREATMENTS
+  // Fund money in, or a fund-paid e-transfer out (§30): out of income/spend entirely.
+  const fundable = inbound || FUNDABLE_OUTBOUND.includes(review.merchant)
+  const [fundId, setFundId] = useState<number>(0)
+  const [error, setError] = useState<string | null>(null)
   // An outsized "Mb-Transfer" lump is already classified as extra principal — the
   // review only asks the owner to confirm it wasn't an investment move, so start
   // on the answer that keeps what the importer decided.
@@ -105,6 +119,16 @@ function ReviewRow({ review }: { review: PendingReview }) {
 
   const confirm = () =>
     startTransition(async () => {
+      setError(null)
+      if (treatment === 'fund') {
+        try {
+          await tagFundTransaction({ txnId: review.transactionId, fundId })
+          router.refresh()
+        } catch (e) {
+          setError(e instanceof Error ? e.message : 'Could not tag it.')
+        }
+        return
+      }
       await resolveTransferReview({
         reviewId: review.id,
         treatment,
@@ -137,7 +161,7 @@ function ReviewRow({ review }: { review: PendingReview }) {
           <button
             key={t.value}
             type="button"
-            onClick={() => { setTreatment(t.value); setAllocations(defaultAllocations(t.value)) }}
+            onClick={() => { setTreatment(t.value); setFundId(0); setAllocations(defaultAllocations(t.value)) }}
             className={`flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
               treatment === t.value
                 ? 'border-[var(--accent)] bg-[var(--surface)] text-[var(--foreground)]'
@@ -148,6 +172,36 @@ function ReviewRow({ review }: { review: PendingReview }) {
             <span className="text-[10px] opacity-80">{t.hint}</span>
           </button>
         ))}
+        {fundable &&
+          funds.map((f) => (
+            <button
+              key={`fund-${f.id}`}
+              type="button"
+              onClick={() => {
+                setTreatment('fund')
+                setFundId(f.id)
+              }}
+              className={`flex flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                treatment === 'fund' && fundId === f.id
+                  ? 'border-[var(--accent)] bg-[var(--surface)] text-[var(--foreground)]'
+                  : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--foreground)]'
+              }`}
+            >
+              <span className="font-medium">
+                {f.emoji} {inbound ? `${f.name} money` : `Paid by ${f.name}`}
+              </span>
+              <span className="text-[10px] opacity-80">{inbound ? 'funding — not my income' : 'fund spending — add receipt'}</span>
+            </button>
+          ))}
+        {inbound && funds.length === 0 && (
+          <Link
+            href={`/funding?new=1&txn=${review.transactionId}`}
+            className="flex flex-col items-start rounded-lg border border-dashed border-[var(--border)] px-2.5 py-1.5 text-left text-xs text-[var(--muted)] hover:text-[var(--foreground)]"
+          >
+            <span className="font-medium">💙 Program funding…</span>
+            <span className="text-[10px] opacity-80">money for one purpose — start a fund</span>
+          </Link>
+        )}
       </div>
 
       {/* Goal allocations (split one transfer across goals) */}
@@ -252,10 +306,19 @@ function ReviewRow({ review }: { review: PendingReview }) {
         </div>
       )}
 
+      {treatment === 'fund' && (
+        <p className="mb-3 rounded-lg bg-[var(--surface)] px-2.5 py-2 text-xs text-[var(--muted)]">
+          {inbound
+            ? 'Recorded as fund money: it leaves your income and stays held back from your emergency fund until spent.'
+            : 'Recorded as paid by the fund: it leaves your spending. Attach the receipt from the Funding card.'}
+        </p>
+      )}
+      {error && <p className="mb-2 text-xs text-[var(--negative)]">{error}</p>}
+
       <div className="flex justify-end">
         <button
           type="button"
-          disabled={pending || (allocatable && remainder < -0.005) || (categorizable && categoryId === 0)}
+          disabled={pending || (allocatable && remainder < -0.005) || (categorizable && categoryId === 0) || (treatment === 'fund' && fundId === 0)}
           onClick={confirm}
           className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-[var(--accent-fg)] disabled:opacity-40"
         >

@@ -22,6 +22,7 @@ export type SearchTag =
   | 'project'
   | 'goal'
   | 'plan'
+  | 'fund'
 
 export type SearchResult = {
   tag: SearchTag
@@ -80,6 +81,19 @@ export const FEATURE_INDEX: FeatureEntry[] = [
   { label: 'Planned splits', page: 'Activity › Planned', href: '/transactions/planned', keywords: ['future custom import', 'gift card', 'split ahead', 'pre split', 'rule', 'upcoming purchase'] },
   { label: 'Plan a split', page: 'Activity › Planned', href: '/transactions/planned#plan-a-split', keywords: ['add rule', 'future import', 'gift card', 'split before import', 'pay from goal'] },
   { label: 'Move to payment plan', page: 'Activity › Select', href: '/transactions', keywords: ['payment plan', 'spread', 'instalments', 'installments', 'split over months', 'pay later', 'big purchase', 'select'] },
+
+  // ── Funding (§30) ───────────────────────────────────────────────────────
+  { label: 'Funding', page: 'Funding', href: '/funding', keywords: ['fund', 'grant', 'program', 'restricted money', 'receipts', 'reimbursement', 'allowance', 'subsidy', 'spend by', 'deadline', 'records', 'proof of spending'] },
+  { label: 'Funding card', page: 'Overview', href: '/#funding', keywords: ['left to spend', 'received', 'to come', 'approved', 'fronted', 'pace', 'per month'] },
+  { label: 'Missing receipts', page: 'Overview › Funding', href: '/#funding', keywords: ['attach receipt', 'receipt missing', 'upload receipt', 'photo', 'pdf', 'invoice', 'proof'] },
+  { label: 'New fund', page: 'Funding', href: '/funding?new=1#new-fund', keywords: ['create fund', 'start a fund', 'renewal', 'next year', 'new program'] },
+  { label: 'How funding works', page: 'Funding', href: '/funding#how-funding-works', keywords: ['help', 'mark as fund', 'always tag', 'split', 'google drive'] },
+  { label: 'Archived funds', page: 'Funding', href: '/funding#archived-funds', keywords: ['old funds', 'past years', 'history'] },
+  { label: 'Fund ledger', page: 'Funding › Fund', href: '/funding', keywords: ['every charge', 'money received', 'receipts', 'untag', 'what for'] },
+  { label: 'Expense report (CSV)', page: 'Funding › Fund', href: '/funding', keywords: ['export', 'download', 'by provider', 'subtotal', 'expense reporting form', 'spreadsheet'] },
+  { label: 'Auto-tag rules', page: 'Funding › Fund', href: '/funding', keywords: ['always tag', 'provider', 'remember', 'automatic', 'stop tagging', 'continue from last year'] },
+  { label: 'More like this?', page: 'Funding › Fund', href: '/funding', keywords: ['suggestions', 'untagged', 'same provider', 'before the rule'] },
+  { label: 'Fund settings', page: 'Funding › Fund', href: '/funding', keywords: ['approved total', 'spend by', 'retention', 'keep records', 'archive', 'held in', 'account'] },
 
   // ── Payment plans ───────────────────────────────────────────────────────
   { label: 'Payment plans', page: 'Payment plans', href: '/plans', keywords: ['spread', 'instalments', 'installments', 'monthly payments', 'big purchase', 'trip', 'pay over time', 'outstanding', 'left to count', 'finance', 'parcelas'] },

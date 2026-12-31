@@ -6,6 +6,8 @@ import { accountSnapshots, holdingSnapshots, registeredAccounts } from '@/db/sch
 import { isDemoSession } from '@/app/lib/demo'
 import { balanceAsOf, type BalanceSnapshot, type FundSource } from '@/app/lib/emergency'
 import { loadBankFlows } from '@/app/actions/emergency'
+import { restrictedTotalAsOf } from '@/app/lib/funds'
+import { loadFundLedger } from '@/app/lib/funds-store'
 import { loadMortgageProjection } from '@/app/actions/goals'
 
 const round2 = (n: number) => Math.round(n * 100) / 100
@@ -42,7 +44,7 @@ export async function loadNetWorth(months: string[]): Promise<NetWorthData> {
     return demoNetWorth(months)
   }
 
-  const [chequingRows, holdingRows, flows, mortgage] = await Promise.all([
+  const [chequingRows, holdingRows, flows, mortgage, fundLedger] = await Promise.all([
     db
       .select({
         source: accountSnapshots.source,
@@ -64,6 +66,7 @@ export async function loadNetWorth(months: string[]): Promise<NetWorthData> {
       .orderBy(asc(holdingSnapshots.occurredAt)),
     loadBankFlows(),
     loadMortgageProjection(),
+    loadFundLedger(),
   ])
 
   const chequingSnaps: BalanceSnapshot[] = chequingRows.map((r) => ({
@@ -96,11 +99,14 @@ export async function loadNetWorth(months: string[]): Promise<NetWorthData> {
   if (mortgage) for (const p of mortgage.series) if (p.actual != null) mortgageByYm.set(p.ym, p.actual)
   const mortgageAsOf = (ym: string): number => mortgageByYm.get(ym) ?? mortgage?.currentBalance ?? 0
 
+  const today = new Date().toISOString().slice(0, 10)
   const series = months.map((ym) => {
     const eom = lastDayOfMonth(ym)
+    // Unspent fund money (§30) sits in chequing but isn't the household's.
     const chequing = round2(
       (balanceAsOf('tangerine', chequingSnaps, flows, eom) ?? 0) +
-      (balanceAsOf('scotia', chequingSnaps, flows, eom) ?? 0)
+      (balanceAsOf('scotia', chequingSnaps, flows, eom) ?? 0) -
+      restrictedTotalAsOf(fundLedger, eom < today ? eom : today)
     )
     const investments = round2(investmentsAsOf(eom))
     const mortgage = round2(mortgageAsOf(ym))
@@ -109,10 +115,10 @@ export async function loadNetWorth(months: string[]): Promise<NetWorthData> {
   })
 
   // Headline = "now": current balances minus the current mortgage balance.
-  const today = new Date().toISOString().slice(0, 10)
   const chequingNow =
     (balanceAsOf('tangerine', chequingSnaps, flows, today) ?? 0) +
-    (balanceAsOf('scotia', chequingSnaps, flows, today) ?? 0)
+    (balanceAsOf('scotia', chequingSnaps, flows, today) ?? 0) -
+    restrictedTotalAsOf(fundLedger, today)
   const investmentsNow = investmentsAsOf(today)
   const mortgageNow = mortgage?.currentBalance ?? 0
 

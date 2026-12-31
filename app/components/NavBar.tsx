@@ -50,6 +50,15 @@ const ICON_PATHS: Record<string, React.ReactNode> = {
       <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
     </>
   ),
+  // A heart in a hand: money held for one purpose (Funding, §30).
+  funding: (
+    <>
+      <path d="M12 13.5s-3.5-2.1-3.5-4.6A2 2 0 0 1 12 7.7a2 2 0 0 1 3.5 1.2c0 2.5-3.5 4.6-3.5 4.6z" />
+      <path d="M3 15h3l3.5 2.5h5a1.5 1.5 0 0 0 0-3H12" />
+      <path d="M6 15v5H3" />
+      <path d="M14.5 17.5 19 15a1.6 1.6 0 0 1 2 2.4L15 21H6" />
+    </>
+  ),
   plans: (
     <>
       <rect x="2" y="5" width="20" height="14" rx="2" />
@@ -119,6 +128,7 @@ const LINKS = [
   { href: '/transactions', label: 'Activity', icon: 'activity' },
   { href: '/transactions/planned', label: 'Planned', icon: 'planned' },
   { href: '/accounts', label: 'Goals', icon: 'accounts' },
+  { href: '/funding', label: 'Funding', icon: 'funding' },
   { href: '/plans', label: 'Payment plans', icon: 'plans' },
   { href: '/reports', label: 'Reports', icon: 'reports' },
   { href: '/report', label: 'Recap', icon: 'recap' },

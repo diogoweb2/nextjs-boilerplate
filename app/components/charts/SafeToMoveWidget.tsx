@@ -103,7 +103,14 @@ export function SafeToMoveWidget({ plan }: { plan: CashflowPlan }) {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {results.map((a) => (
-          <AccountCard key={a.account} label={a.label} balance={a.balance} buffer={buffers[a.account] ?? 0} result={a.result} />
+          <AccountCard
+            key={a.account}
+            label={a.label}
+            balance={a.balance}
+            heldForFunds={a.heldForFunds ?? 0}
+            buffer={buffers[a.account] ?? 0}
+            result={a.result}
+          />
         ))}
       </div>
 
@@ -229,11 +236,13 @@ function InfoPanel({ plan }: { plan: CashflowPlan }) {
 function AccountCard({
   label,
   balance,
+  heldForFunds,
   buffer,
   result,
 }: {
   label: string
   balance: number
+  heldForFunds: number
   buffer: number
   result: ReturnType<typeof projectAccount>
 }) {
@@ -246,7 +255,8 @@ function AccountCard({
         </span>
       </div>
       <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--muted)]">
-        Balance {formatCurrency(balance)} · low point{' '}
+        Balance {formatCurrency(balance)}
+        {heldForFunds > 0 ? ` (after ${formatCurrency(heldForFunds)} of fund money held back)` : ''} · low point{' '}
         <span className="tabular-nums">{formatCurrency(result.trough)}</span> on{' '}
         {formatShortDate(result.troughDate)}
         {result.troughCause ? ` (after ${result.troughCause})` : ''}

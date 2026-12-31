@@ -39,6 +39,9 @@ import { buildYearReport, buildYearReportNotification } from '@/app/lib/yearRepo
 import type { PriceAlert } from '@/app/lib/subscription-watch'
 import { computePaceAlerts, type PaceAlert as CategoryPaceAlert } from '@/app/lib/pace-alerts'
 import { completedReportMonth, completedYearReportYear } from '@/app/lib/reportSchedule'
+import { loadFundLedger } from '@/app/lib/funds-store'
+import { summarizeFund } from '@/app/lib/funds'
+import { torontoTodayIso } from '@/app/lib/anchor'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 /** Longest window we'll ever summarize, so a long push gap can't drag in a month of charges. */
@@ -111,7 +114,11 @@ export type Digest = {
    * pace_alert_pushes only when the push actually sends.
    */
   paceAlerts: CategoryPaceAlert[]
+  /** Funding (§30): active funds with receipts still missing or a near deadline. */
+  funds: DigestFund[]
 }
+
+export type DigestFund = { name: string; emoji: string; missingReceipts: number; daysLeft: number | null; leftToSpend: number }
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100
@@ -306,6 +313,18 @@ export async function buildDigest(now: number = Date.now(), failedSources: strin
     return !src || !clearedSources.has(src)
   })
 
+  // 5. Funding (§30): a missing receipt nags every digest until it's attached,
+  // and a spending deadline shows in its last 60 days while money is left.
+  const fundLedger = await loadFundLedger()
+  const todayIso = torontoTodayIso(new Date(now))
+  const fundsDigest: DigestFund[] = fundLedger.funds
+    .filter((f) => !f.archived)
+    .map((f) => {
+      const s = summarizeFund(f, fundLedger.items, todayIso)
+      return { name: f.name, emoji: f.emoji, missingReceipts: s.missingReceipts.length, daysLeft: s.daysLeft, leftToSpend: s.leftToSpend }
+    })
+    .filter((f) => f.missingReceipts > 0 || (f.daysLeft != null && f.daysLeft > 0 && f.daysLeft <= 60 && f.leftToSpend >= 1))
+
   // ----- compose the notification -----
   const overPace = pace ? pace.projected > pace.budget : false
   const alert =
@@ -313,7 +332,8 @@ export async function buildDigest(now: number = Date.now(), failedSources: strin
     overPace ||
     activeFailures.length > 0 ||
     priceAlerts.length > 0 ||
-    paceAlerts.length > 0
+    paceAlerts.length > 0 ||
+    fundsDigest.some((f) => f.missingReceipts > 0)
 
   // Title: total spent since the last import (unchanged copy).
   const title = `Budget ${alert ? '⚠️' : '✓'}${
@@ -342,9 +362,20 @@ export async function buildDigest(now: number = Date.now(), failedSources: strin
     .slice(0, 3)
     .map((a) => `${a.name} +${a.overPct}%`)
     .join(' · ')
-  const body = [paceStr, hotStr ? `🔥 ${hotStr}` : '', creepStr, failStr].filter(Boolean).join('\n')
+  // "📎 Fund: 3 receipts missing · 41 days left, $1,200 to spend"
+  const fundStr = fundsDigest
+    .map((f) => {
+      const parts: string[] = []
+      if (f.missingReceipts > 0) parts.push(`${f.missingReceipts} receipt${f.missingReceipts === 1 ? '' : 's'} missing`)
+      if (f.daysLeft != null && f.daysLeft > 0 && f.daysLeft <= 60 && f.leftToSpend >= 1) {
+        parts.push(`${f.daysLeft} days left, ${formatCurrency(f.leftToSpend)} to spend`)
+      }
+      return `${f.missingReceipts > 0 ? '📎' : '⏳'} ${f.name}: ${parts.join(' · ')}`
+    })
+    .join('\n')
+  const body = [paceStr, hotStr ? `🔥 ${hotStr}` : '', creepStr, fundStr, failStr].filter(Boolean).join('\n')
 
-  return { alert, title, body, sync, newSpend, pace, newMerchants, outlier, priceAlerts, paceAlerts }
+  return { alert, title, body, sync, newSpend, pace, newMerchants, outlier, priceAlerts, paceAlerts, funds: fundsDigest }
 }
 
 type PushResult = { sent: number; failed: number; skipped?: boolean }

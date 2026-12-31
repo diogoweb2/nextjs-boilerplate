@@ -821,8 +821,8 @@ export function demoCashflowPlan(): CashflowPlan {
     hasData: true,
     today,
     accounts: [
-      { account: 'tangerine', label: 'Tangerine', balance: balanceOf('tangerine'), buffer: 500, events: tangerine },
-      { account: 'scotia', label: 'Scotia', balance: balanceOf('scotia'), buffer: 500, events: scotia },
+      { account: 'tangerine', label: 'Tangerine', balance: balanceOf('tangerine'), heldForFunds: 0, buffer: 500, events: tangerine },
+      { account: 'scotia', label: 'Scotia', balance: balanceOf('scotia'), heldForFunds: 0, buffer: 500, events: scotia },
     ],
     cardAccounts: { master: 'tangerine', amex: 'tangerine' },
     ccPaymentDay: 11,
@@ -870,6 +870,7 @@ export function demoEmergencyFund(): EmergencyFundData {
     tfsaHaircutPct: 30,
     cashReserveAvailable: true,
     tfsaModeReason: null,
+    restricted: [],
   }
 }
 

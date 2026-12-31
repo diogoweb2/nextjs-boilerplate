@@ -6,6 +6,8 @@ import { formatMonth } from '@/app/lib/format'
 import { isDemoSession } from '@/app/lib/demo'
 import { applyPaymentPlans, type PlanLedger } from '@/app/lib/payment-plans'
 import { loadPlanLedger } from '@/app/lib/payment-plans-store'
+import { annotateFundRows, applyFundMarks, fundMarks, type FundMark } from '@/app/lib/funds'
+import { loadFundLedger } from '@/app/lib/funds-store'
 
 /** The four real import sources plus 'manual' for app-generated synthetic rows
  *  (goal funding/withdrawals) that belong to no bank or card account. */
@@ -44,6 +46,10 @@ export type EnrichedTxn = {
    *  carries one month's plan payment as an expense in the plan's category.
    *  Always `synthetic`; consumers that look at real purchases skip it. */
   plan?: { id: number; name: string; kind: 'scheduled' | 'extra' | 'credit'; month: string }
+  /** Tagged to a fund (BUSINESS_RULES.md §30): fund money that arrived, or a charge
+   *  the fund pays for. In `loadRawFlows` the amount is untouched; in the budget
+   *  view (`loadAllFlows`) only the part the fund does NOT cover still counts. */
+  fund?: FundMark
 }
 
 const NO_CATEGORY = { name: 'Uncategorized', color: '#94a3b8' }
@@ -51,7 +57,9 @@ const NO_CATEGORY = { name: 'Uncategorized', color: '#94a3b8' }
 /**
  * Every non-payment transaction (all flows) with payment plans applied
  * (BUSINESS_RULES.md §29): planned charges stop counting in their original month
- * and each plan month carries its instalment. This is the budget view every
+ * and each plan month carries its instalment. Fund money and what a fund pays for
+ * (§30) drop out too — it was never the household's own income or spend. This is
+ * the budget view every
  * analytics page reads — net, trajectory, burndown, recap, tiles, Income, Sankey.
  * The few consumers that model REAL money movement on a card or bank (card
  * rewards, the bills calendar, the cash-flow schedule) use `loadRawFlows`.
@@ -67,7 +75,7 @@ export async function loadFlowViews(): Promise<{ flows: EnrichedTxn[]; raw: Enri
     loadRawFlows(),
     demo ? import('@/app/lib/demo-data').then((d) => d.demoPlanLedger()) : loadPlanLedger(),
   ])
-  return { flows: withPaymentPlans(raw, ledger), raw }
+  return { flows: applyFundMarks(withPaymentPlans(raw, ledger)), raw }
 }
 
 /** Apply a plan ledger to raw flow rows (instalments emitted through the anchor month). */
@@ -90,9 +98,10 @@ export async function loadRawFlows(): Promise<EnrichedTxn[]> {
     setManualCloseFloor(null)
     return demoAllFlows()
   }
-  const [cats, [settings]] = await Promise.all([
+  const [cats, [settings], fundLedger] = await Promise.all([
     db.select().from(categories),
     db.select({ closedMonth: budgetSettings.closedMonth }).from(budgetSettings).limit(1),
+    loadFundLedger(),
   ])
   // Refresh the manual month-close floor so every anchorMonth() call in this
   // request sees the owner's latest close (see app/lib/anchor.ts).
@@ -124,7 +133,7 @@ export async function loadRawFlows(): Promise<EnrichedTxn[]> {
     .from(transactions)
     .innerJoin(merchants, eq(transactions.merchantId, merchants.id))
 
-  return rows
+  const enriched: EnrichedTxn[] = rows
     .filter((r) => !r.isPayment)
     .map((r) => {
       const effectiveCatId = r.txnCategoryId ?? r.merchantCategoryId ?? null
@@ -150,6 +159,9 @@ export async function loadRawFlows(): Promise<EnrichedTxn[]> {
         synthetic: r.externalId?.startsWith('goal:') ?? false,
       }
     })
+  // Fund-tagged rows carry their mark here (amounts untouched — this is the
+  // as-imported view); `loadFlowViews` takes the covered part out for budgets.
+  return annotateFundRows(enriched, fundMarks(fundLedger))
 }
 
 /**

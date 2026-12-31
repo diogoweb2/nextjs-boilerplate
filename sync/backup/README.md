@@ -11,7 +11,15 @@ Neon project is ever deleted or corrupted.
    archive `budget-YYYYMMDD-HHMMSS.dump` (zlib, ~the smallest practical size).
 2. `rclone copy` — uploads it to **`gdrive:BudgetBackups/`** on your Google Drive.
 3. Prunes to the **last 12** archives (override with `BACKUP_KEEP`).
-4. Reports the result to the app (`POST /api/backup-status`) so the dashboard can
+4. Exports **funding records** (BUSINESS_RULES.md §30) as plain files to
+   **`gdrive:BudgetBackups/Funding/<fund> <start date>/`**: every receipt under
+   `receipts/<year>/`, `expense-report.csv` (charges by provider with subtotals, money
+   received) and `about.txt` (terms + keep-until date). `rclone copy --checksum`
+   only adds/updates — **never pruned or deleted**, because those records must be
+   kept for years, far beyond the 12-dump window. Receipts are also inside every
+   dump. Run it alone with
+   `npx dotenv -e .env.local -- tsx sync/backup/fund-export.ts [--dry-run]`.
+5. Reports the result to the app (`POST /api/backup-status`) so the dashboard can
    warn you (red banner) if no successful backup has happened in **> 2 weeks**.
 
 Runs **weekly, Friday 11:40** via launchd (`com.budget.backup`). The Mac must be

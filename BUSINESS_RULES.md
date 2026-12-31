@@ -3058,3 +3058,126 @@ actually applied a change records its notice.
 
 Run after pulling this change: `npm run db:push` (adds `payment_plans`, `payment_plan_items`,
 `payment_plan_entries`, `payment_plan_events`, `payment_plan_dismissals`; no seed change).
+
+## 30. Funding (`/funding`)
+
+Money a program gives the household for **one purpose** (a grant for a child's services, a
+reimbursement program…): it has to be spent on that purpose inside a window and **proven with
+receipts**, and records must be kept for years. None of it is the household's own money, so it
+must never inflate income, never look like spending, and never look like a cushion.
+Engine: `app/lib/funds.ts` (pure, tested in `funds.test.ts`); database layer:
+`app/lib/funds-store.ts`; actions: `app/actions/funds.ts`. Code and docs stay generic — the
+program's real name only ever lives in the database (the fund's `name`).
+
+### Data
+- `funds` — one funding period: `name`, `emoji`, `color`, `approved_total` (what the program
+  granted for the period — the money may arrive in several payments), `start_date`, `spend_by`
+  (default: one year minus a day), `retention_years` (default 7, counted from `spend_by`),
+  `held_in` (`scotia` | `tangerine` | `elsewhere`: where the unspent money sits), `note`, `archived`.
+- `fund_items` — a transaction tagged to a fund, `role` = `funding` (money in: a deposit, signed
+  negative) or `spend` (what the fund paid for; a refund is a negative spend). One fund per
+  transaction (unique `transaction_id`). A snapshot (date, label, amount) and the bank
+  `external_id` keep the record and its receipts when the row is deleted by an undone import
+  (`transaction_id` → null); the next import re-links it by `external_id`
+  (`reconcileFundItems`, which also refreshes snapshots). `added_via` (`manual` | `rule`) and
+  `needs_review` (auto-tagged, waiting for a human "yes").
+- `fund_receipts` — the receipt files themselves (photo/PDF, base64 in Postgres, sha256-deduped
+  per item), so they're private behind the login and inside every dump. `ON DELETE RESTRICT`:
+  an item with receipts can't be deleted — untag refuses until its receipts are deleted.
+- `fund_rules` — "always tag this provider": `merchant_id` + `role`, plus the bank `description`
+  for catch-all labels (E-Transfer Out, Bank Withdrawal, Cheque Withdrawal, Other Deposit) and the
+  exact `amount` when even that description is generic (Scotia's "withdrawal · Free Interac
+  E-Transfer" is the same text on many payments; Tangerine names the payee, so its description
+  alone is specific). "Generic" = ≥ 3 other rows of that merchant with that description and ≥ 2
+  different amounts.
+
+### The accounting rule (never mess up normal income/spend)
+- The fund **covers charges up to `max(approved, received)`, oldest first**. A refund goes back
+  to the fund whole and frees room for later charges. A tagged charge past the cap is split by
+  the engine: the covered part leaves spending, **the overflow keeps counting as normal spending**.
+- Covering up to the **approved** total (not just what arrived) is deliberate: the program pays
+  in parts as the money gets spent, so the household fronts the gap for a while. The card shows
+  "You've fronted $X — the next payment covers it" instead of flipping charges into the budget
+  and back out when the next payment lands. Without an approved total only what arrived is covered.
+- Budget view (`loadFlowViews` → `applyFundMarks`, after payment plans): a tagged deposit and the
+  covered part of a charge drop to **$0** in place (date unchanged, so the anchor month never
+  moves). Every page on `loadAllFlows` follows: dashboard, budget, trajectory, Income, Sankey,
+  recaps, surplus allocation (so a deposit never shows up as a December surplus to invest).
+  `loadRawFlows` keeps amounts as imported and only attaches the `fund` mark.
+- Real-money models stay as posted (card rewards, bills calendar, subscriptions), except the
+  **cash-flow schedule** (`inferSchedule`), which skips fund rows entirely: fund deposits aren't
+  pay and fund charges aren't the household's bills.
+- **Restricted cash.** Unspent fund money (`received − covered spend`, never negative, as of a
+  date) sitting in a tracked chequing account is not the household's: the **Emergency Fund**
+  total and its history subtract it (shown as its own "… money in Scotia −$X" line, the bank
+  balances stay real), so **runway** follows; **safe-to-move** subtracts it from that account's
+  balance ("after $X of fund money held back"); **net worth** subtracts it from chequing. A
+  fund kept `elsewhere` or archived holds nothing back.
+- The dashboard "categorize Other" banner and the new-merchants insight skip fund rows at $0.
+- A charge can't be both: payment plans refuse fund-paid charges ("paid by a fund") and the tag
+  refuses charges in a plan, charges already paid with goal money, card payments, goal rows and
+  internal transfers out (a transfer-flow deposit *can* be fund money).
+
+### Tagging (the owner's two jobs: mark, attach)
+- **Activity** row → ⋯ → **"💙 Mark as <fund>"**: what it was for (optional), and **"Always tag
+  <provider>"** (on by default; shows exactly what will match, e.g. "E-Transfer Out of exactly
+  $120.00 (“…”)"). Then the receipt can be attached right there. Tagged rows carry a badge:
+  "💙 <fund> · 📎 receipt missing" (red) / "· 📎 2" / "money" / "auto — check". Only part of a
+  charge? Split it first (Activity ⑂ Split), then mark the fund part.
+- **Dashboard prompt** (§10 inbound/withdrawal reviews): an unknown deposit offers "<fund>
+  money" per active fund (or "Program funding…" → new fund prefilled from that deposit); an
+  e-transfer out / withdrawal offers "Paid by <fund>". Tagging resolves the pending review.
+- **Auto-tag on import** (`applyFundRules`, in `ingestStatement` right after the amount rules):
+  a new row matching a rule *inside the fund's window* (and of the rule's role — a deposit rule
+  never tags a charge) is tagged with `needs_review = true`. It counts immediately, is left out
+  of the transfer/withdrawal/inbound review queues, and one push goes out per import ("Camp
+  $300 was tagged — add the receipt", "$X arrived — $Y left to spend"). Most specific rule wins
+  (amount + description > description > merchant), then the newest. Attaching a receipt or
+  "✓ Yes" confirms it; "Not <fund>" untags it.
+
+### Forcing the receipts
+A charge (positive spend) with no receipt is **missing** until one is attached — no waiver:
+red box with inline 📎 Attach on the dashboard card, a NotificationBell item (id carries the
+count, so a new one re-badges), a digest line `📎 <fund>: N receipts missing` that also flips the
+digest to ⚠️ (`alert`), and the Activity badge. The digest also shows `⏳ <fund>: N days left, $X
+to spend` in the last 60 days of the window. Photos are shrunk in the browser (≤ 2000 px JPEG)
+before upload; the Server Action limit is 4 MB (`next.config.ts`), files over 3.8 MB are refused.
+
+### Dashboard card (`FundingWidget`, `#funding`)
+Full width right after the action banners, one per active fund, built so anyone in the family
+can run it: **Left to spend** (big), of approved · % used, Received / Spent / To come, progress
+bar, deadline countdown, "spend about $X/month to use it all by <date>", recent pace (fund-paid
+spend over the last ≤ 90 days, after ≥ 14 days) and a ⚠️ when that pace would leave ≥ $100
+unused, the fronted / overflow lines, missing receipts, auto-tagged items to confirm, recent
+activity, and a footer with the receipt count, the keep-records-until date and the Google Drive
+status (latest `backed_up_at`).
+
+### Pages
+- `/funding`: the cards, **New fund** (also `?new=1&txn=<id>` from a deposit: that deposit
+  becomes the first payment), archived funds, **How funding works**.
+- `/funding/[id]`: the card, **Fund ledger** (filters: all / missing receipt / money received;
+  receipts open via `/api/funding/receipts/[id]`, session-only, 404 in demo; edit what-for/note,
+  delete a receipt, untag), **⬇ Expense report (CSV)** (`/api/funding/[id]/report`: every charge
+  by provider with a subtotal per provider, what for, receipt file names and status, then the
+  money received), **More like this?** (untagged rows from rule providers inside the window),
+  **Auto-tag rules** (stop a rule; a renewal can continue another fund's rules), **Fund settings**
+  (archive when the period is closed — records stay).
+
+### Records & backup
+`sync/backup/backup.sh` (weekly + `npm run backup`) runs `sync/backup/fund-export.ts` after the
+dump: every receipt as a plain file under `gdrive:BudgetBackups/Funding/<fund> <start>/receipts/
+<year>/<date> <provider> $<amount> (item N, receipt M).<ext>`, plus `expense-report.csv` and
+`about.txt` (terms, totals, keep-until date). `rclone copy --checksum` only adds/updates —
+**never pruned** (the 12-dump retention doesn't apply), file times = upload time so unchanged
+receipts aren't re-sent. On success every exported receipt gets `backed_up_at`. An export
+failure reports the backup as failed (dashboard banner), though the dump itself was uploaded.
+
+### Connector, search, demo
+- Claude connector (§28): transactions as posted; `get_budget_context.funds` lists each fund
+  (approved, received, spent, left, to come, window, days left, keep-until, receipts missing,
+  deposit/spend transaction ids).
+- Global search: FEATURE_INDEX entries for the page, card and sections; funds by name (`fund` tag).
+- Demo: no funds (loaders return empty), receipts never served; writes blocked by `requireAuth`.
+
+Run after pulling this change: `npm run db:push` (adds `funds`, `fund_items`, `fund_receipts`,
+`fund_rules`; nothing else changes).

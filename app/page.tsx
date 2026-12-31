@@ -45,6 +45,8 @@ import { buildBillCalendar, buildBillReminders } from '@/app/lib/bill-calendar'
 import { BillsCalendar } from '@/app/components/BillsCalendar'
 import { isDemoSession } from '@/app/lib/demo'
 import { TransferReview } from '@/app/components/TransferReview'
+import { FundingWidget } from '@/app/components/FundingWidget'
+import { loadFundCards } from '@/app/actions/funds'
 import { OtherCategoryBanner } from '@/app/components/OtherCategoryBanner'
 import { ReportReminder } from '@/app/components/ReportReminder'
 import { YearReportReminder } from '@/app/components/YearReportReminder'
@@ -346,6 +348,8 @@ export default async function Home({
       // Never a plan instalment (virtual row), nor a charge fully moved into a plan.
       !t.plan &&
       !(t.planned && t.amount === 0) &&
+      // …nor fund money / a charge a fund pays for (§30) — it's explained.
+      !(t.fund && t.amount === 0) &&
       exactMonth &&
       t.txnDate.slice(0, 7) === exactMonth
   ).map((t) => ({
@@ -505,6 +509,26 @@ export default async function Home({
     })
   }
 
+  // Funding (§30): charges a fund paid for still waiting for their receipt.
+  // The id carries the count, so a new missing receipt re-badges the bell.
+  const fundCards = demo ? [] : await loadFundCards()
+  for (const c of fundCards) {
+    const n = c.missing.length
+    if (n === 0) continue
+    const f = c.summary.fund
+    notifications.push({
+      id: `fund-receipts-${f.id}-${n}`,
+      severity: 'warning',
+      title: `📎 ${f.emoji} ${f.name}: ${n} receipt${n === 1 ? '' : 's'} missing`,
+      lines: [
+        ...c.missing
+          .slice(0, 3)
+          .map((i) => `${i.txnDate} · ${i.label} · ${formatCurrency(Math.abs(i.amount))}`),
+        ...(n > 3 ? [`…and ${n - 3} more on the Funding card.`] : []),
+      ],
+    })
+  }
+
   const notifSig = notificationSignature(notifications)
   const notifSeenSig = demo ? null : await loadNotificationSeenSig()
   const notifUnseen = notifications.length > 0 && notifSig !== notifSeenSig
@@ -617,7 +641,10 @@ export default async function Home({
 
       {pendingReviews.length > 0 && (
         <div className="mb-5">
-          <TransferReview reviews={pendingReviews} />
+          <TransferReview
+            reviews={pendingReviews}
+            funds={fundCards.map((c) => ({ id: c.summary.fund.id, name: c.summary.fund.name, emoji: c.summary.fund.emoji }))}
+          />
         </div>
       )}
 
@@ -643,6 +670,13 @@ export default async function Home({
               .map((c) => ({ id: c.id, name: c.name, color: c.color }))}
             aiAvailable={aiSuggestAvailable}
           />
+        </div>
+      )}
+
+      {/* Funding (§30): restricted money for one purpose — full width, near the top. */}
+      {fundCards.length > 0 && (
+        <div className="mb-5">
+          <FundingWidget cards={fundCards} />
         </div>
       )}
 
