@@ -61,6 +61,12 @@ function loadAccounts(): ItradeAccount[] {
 /** Click the "Download CSV" button on an iTrade overview page and save the file. */
 async function downloadCsv(page: Page, acc: ItradeAccount): Promise<string> {
   await page.goto(acc.url, { waitUntil: 'domcontentloaded' })
+  if (await scotia.needsLogin(page)) {
+    // Bounced to the Scotia sign-in page: the SSO hop to wealthmanagement wasn't
+    // ready yet. The same link works a few seconds later — retry once.
+    await page.waitForTimeout(8_000)
+    await page.goto(acc.url, { waitUntil: 'domcontentloaded' })
+  }
   // The export control is a button whose accessible name is "Download CSV"
   // (aria-label), shown as "CSV"; fall back to its stable class, then to text.
   const button = page
@@ -106,6 +112,13 @@ async function main() {
       }
       console.log('→ MFA approved, continuing…')
     }
+
+    // Let the post-login session settle before jumping to iTrade. Going straight
+    // to the wealthmanagement deep link while my-accounts is still bootstrapping
+    // bounced back to the sign-in page (Jul–Dec 2026 failures); the same link
+    // works a few seconds later.
+    await page.waitForLoadState('networkidle').catch(() => {})
+    await page.waitForTimeout(5_000)
 
     const summaries: string[] = []
     for (const acc of accounts) {
