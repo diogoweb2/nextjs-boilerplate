@@ -1,5 +1,6 @@
 import { netOverRange, type EnrichedTxn } from '@/app/lib/analytics'
 import { paydayContext } from '@/app/lib/income'
+import { goalReturnsIn } from '@/app/lib/budget'
 
 /**
  * Pure helpers for the monthly surplus-allocation prompt (the dashboard
@@ -26,6 +27,19 @@ function round2(n: number): number {
 }
 
 export type SurplusMonth = { ym: string; net: number }
+
+/**
+ * The surplus a month has to give a job: its net minus goal money moved back
+ * into net that month (`goalReturnsIn` — "Move money → Net-Zero"). That money
+ * already HAS its job (paying down the year's deficit), so offering it again
+ * would let the owner carve it back out into a savings goal and silently undo
+ * the move. Dec 2026: $3,054 Travel → Net-Zero turned a ~$7,958 month into an
+ * "$11,012 ahead" prompt. The month's net itself (and Net-Zero's cumulative
+ * value) still counts the move — only the ask excludes it.
+ */
+export function surplusNet(flows: EnrichedTxn[], ym: string): number {
+  return round2(netOverRange(flows, ym, ym) - goalReturnsIn(flows, ym))
+}
 
 /**
  * True on the LAST calendar day of `ym`. The prompt fires a day early: by the
@@ -60,7 +74,7 @@ export function completedNetPositiveMonths(
     if (ym >= minMonth && (ym < anchor || (includeAnchor && ym === anchor))) months.add(ym)
   }
   return Array.from(months)
-    .map((ym) => ({ ym, net: netOverRange(flows, ym, ym) }))
+    .map((ym) => ({ ym, net: surplusNet(flows, ym) }))
     .filter((m) => m.net > EPS)
     .sort((a, b) => (a.ym < b.ym ? 1 : -1))
 }
@@ -224,7 +238,8 @@ export function computePendingSurplus(
   },
 ): PendingSurplus | null {
   if (!anchor) return null
-  const net = netOverRange(flows, anchor, anchor)
+  // Same basis as the prompt it previews: goal money moved to Net-Zero is out.
+  const net = surplusNet(flows, anchor)
 
   const [y, m] = anchor.split('-').map(Number)
   const lastDay = new Date(y, m, 0).getDate()

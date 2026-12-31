@@ -14,6 +14,7 @@ import {
   allocationAmounts,
   totalPercent,
   isLastDayOfMonth,
+  surplusNet,
   SURPLUS_START_MONTH,
 } from '@/app/lib/surplus'
 import { addContribution } from '@/app/actions/goals'
@@ -293,7 +294,7 @@ async function validatedMonth(month: string): Promise<number | null> {
   // one-day-early prompt.
   if (!anchor || month > anchor) return null
   if (month === anchor && !isLastDayOfMonth(anchor, todayIso())) return null
-  const net = netOverRange(flows, month, month)
+  const net = surplusNet(flows, month)
   return net > EPS ? net : null
 }
 

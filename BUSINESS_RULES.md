@@ -1132,6 +1132,16 @@ surplus isn't shown twice with two different asks.
   as Savings in 50/30/20). It lowers the month's net by exactly the carved amount, leaving the rest
   to keep paying down the deficit. A +$2,000 month split 80/10/10 → **no write** for the $1,600
   Net-Zero share + two **$200** Investment/Savings contributions. Total wealth position unchanged.
+- **Goal money moved to Net-Zero is not surplus.** The prompt's surplus is `surplusNet` (`app/lib/surplus.ts`)
+  = the month's net **minus** `goalReturnsIn` (§10 trajectory: synthetic `Goal Spend` income, what "Move
+  money → Net-Zero" writes). That money already has its job; offering it again would let a slider carve
+  it back into a savings goal and quietly undo the move. Net itself and Net-Zero's cumulative value
+  still count it — only the ask leaves it out. The same figure drives `validatedMonth` (write path),
+  the auto-dismiss reconcile and the "Available to give a job" preview, so all four agree; a month
+  that was only positive because of a move doesn't prompt. "Pay with goal" rows use the purchase's
+  category and still count (they cancel a purchase in the same month). Dec 2026: $3,054.06 Travel →
+  Net-Zero on Dec 3 made the prompt read "$11,012.05 ahead"; the real surplus was $7,957.99, and
+  ~$6,290 of that was the extra cheque each (6 paydays vs 4).
 - **Mortgage is excluded** (controlled via Scotia prepayments) — only `kind='savings'`, non-archived
   goals are eligible.
 - **Decision strip** (top of the prompt, live as the sliders move): **Surplus** (the ceiling) ·
