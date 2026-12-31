@@ -29,6 +29,7 @@ import {
   goalEntries,
 } from '@/db/schema'
 import { savingsValue } from '@/app/lib/goals'
+import { matchesPlace } from '@/app/lib/planned-split-match'
 
 /**
  * A rule matches a charge at or above this; defaults to the split amount. A
@@ -226,7 +227,6 @@ export async function applyPlannedSplits(insertedIds: number[]): Promise<void> {
 
   for (const rule of rules) {
     const min = threshold(rule)
-    const wanted = rule.merchantLabel.trim().toLowerCase()
 
     // "Use whatever the goal has" resolves its amount at import time, from the
     // goal's balance now — capped by the charge, so an under-funded goal simply
@@ -248,16 +248,7 @@ export async function applyPlannedSplits(insertedIds: number[]): Promise<void> {
     }
 
     const match = candidates.find((r) => {
-      const sameMerchant =
-        rule.matchMode === 'contains'
-          ? // The posted name is unknown ahead of time ("COSTCO TIRE #12"), so a
-            // fragment matches either the tidied payee or the raw statement line.
-            r.merchantName.toLowerCase().includes(wanted) ||
-            (r.rawDescription ?? '').toLowerCase().includes(wanted)
-          : rule.merchantId != null
-            ? r.merchantId === rule.merchantId
-            : r.merchantName.trim().toLowerCase() === wanted
-      if (!sameMerchant) return false
+      if (!matchesPlace(rule, r)) return false
       // The "only if more than" floor reads the charge as it was imported; what
       // is still available to peel off is what's left after earlier rules.
       if (Number(r.amount) < min - 0.005) return false

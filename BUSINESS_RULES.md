@@ -2216,7 +2216,7 @@ bar). Table `planned_splits`; CRUD in `app/actions/planned-splits.ts`; matching 
 ### A rule
 | Field | Meaning |
 | --- | --- |
-| Place | Merchant to watch. Picked from the payee list (`merchant_id`) or typed (`merchant_label`), so a rule can name a merchant that doesn't exist yet — matching falls back to a case-insensitive name compare. |
+| Place | Merchant to watch. Picked from the payee list (`merchant_id`) or typed (`merchant_label`), so a rule can name a merchant that doesn't exist yet. A charge matches when its payee **is the picked one or has that name** (case-insensitive): the list shows names only and two payees can share one, so a rule pinned to a stray second "Metro" used to never fire. `matchesPlace` in `app/lib/planned-split-match.ts` (unit-tested). |
 | Match part of the name | `match_mode = 'contains'`: the text only has to appear in the payee **or** the raw statement line, for when the posted name is unknown ("Costco" catches "COSTCO TIRE #12", "Costco.ca"). A contains rule is never pinned to a `merchant_id`. |
 | Only if more than | Optional floor: ignore smaller charges at that place. Defaults to the split amount (0 for a goal-balance rule, so pair it with a floor to stay safe). |
 | Split off | The amount to carve out. Null when *Use the goal's balance* is on. |
