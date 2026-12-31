@@ -12,10 +12,11 @@ import type { Adapter, Credentials, DateRange } from './types'
  * during the spike (header carries `Reference Number` + `Merchant Category
  * Description`; see AUTO_SYNC_PLAN.md §1 and BUSINESS_RULES.md). No new parser.
  *
- * Login is a single step (username + password) on an Angular SPA whose form
- * lives in an open shadow root — Playwright's locators pierce it automatically.
- * The "Sign in" button is `disabled` until the reactive form validates, so we
- * just fill both fields and let `click()` auto-wait for it to enable.
+ * Login runs on an Angular SPA whose form lives in an open shadow root —
+ * Playwright's locators pierce it automatically. Since Dec 2026 it is TWO steps:
+ * username → "Continue" → a password screen (the old single-step form had both
+ * fields at once). `login` handles either shape. Submit buttons stay `disabled`
+ * until the reactive form validates, so we let `click()` auto-wait for them.
  *
  * Device MFA ("approve on phone") only appears when the trusted session has
  * expired. Daily runs reuse the persistent profile and skip it; when it does
@@ -31,13 +32,19 @@ import type { Adapter, Credentials, DateRange } from './types'
 
 const LOGIN_URL = 'https://selfserve.rogersbank.com/sign-in?locale=en'
 const TRANSACTIONS_URL = 'https://selfserve.rogersbank.com/transactions'
+// `#Password` is the id the old single-step form used; the type fallback covers
+// the two-step flow's password screen whatever its id turns out to be.
+const PASSWORD_SELECTOR = '#Password, input[type="password"]'
 
 async function needsLogin(page: Page): Promise<boolean> {
   // The username field is only present on the logged-out sign-in screen — but it
   // can still be on screen UNDER the MFA modal, so MFA wins the tie-break.
   if (await mfaVisible(page)) return false
+  // Either sign-in step counts: the username screen, or the password screen
+  // that follows it in the two-step flow (no `#Username` there).
   return page
-    .locator('#Username')
+    .locator(`#Username, ${PASSWORD_SELECTOR}`)
+    .first()
     .isVisible()
     .catch(() => false)
 }
@@ -76,10 +83,16 @@ async function login(page: Page, creds: Credentials): Promise<void> {
   }
 
   await username.fill(creds.username)
-  await page.locator('#Password').fill(creds.password)
+  const password = page.locator(PASSWORD_SELECTOR).first()
+  if (!(await password.isVisible().catch(() => false))) {
+    // Two-step flow: submit the username, then wait for the password screen.
+    await page.getByRole('button', { name: /^continue$/i }).first().click()
+    await password.waitFor({ state: 'visible', timeout: 30_000 })
+  }
+  await password.fill(creds.password)
   // click() auto-waits for the submit button to leave its `disabled` state once
   // the Angular form is valid.
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: /^(sign in|log in|continue)$/i }).first().click()
 
   // Submitting has one of three outcomes, and we only need to tell them apart —
   // not drive them:
@@ -98,10 +111,9 @@ async function login(page: Page, creds: Credentials): Promise<void> {
     page
       .waitForURL((url) => !url.pathname.includes('/sign-in'), { timeout: 60_000 })
       .then(() => true),
-    page
-      .locator('#Username')
-      .waitFor({ state: 'hidden', timeout: 60_000 })
-      .then(() => true),
+    // The password field, not `#Username`: in the two-step flow the username is
+    // already gone by now, so it would read as "submitted" even on a rejection.
+    password.waitFor({ state: 'hidden', timeout: 60_000 }).then(() => true),
     // The MFA modal can render OVER a still-mounted credential form, so neither of
     // the two waits above ever fires. Poll for it, and return as soon as it shows:
     // the runner then owns the wait (20 min, visible browser) instead of us timing

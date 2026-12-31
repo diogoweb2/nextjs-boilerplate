@@ -14,7 +14,10 @@ import type { Adapter, Credentials, DateRange } from './types'
  *
  * Login is a single step (username/card number + password) on a React app whose
  * fields live in the light DOM (`#usernameInput-input`, `#password-input`, submit
- * `#signIn`). The logged-out login form lives on the `auth.scotiaonline...` host,
+ * `#signIn`). When the profile has signed in before, Scotia REMEMBERS the card:
+ * the username box is replaced by a dropdown showing the masked number and only
+ * the password is asked for — so "no username box" does NOT mean "logged in";
+ * the password field is the login signal. The logged-out login form lives on the `auth.scotiaonline...` host,
  * reached via a one-time `oauth_key` URL we CAN'T hardcode — so instead we enter
  * the way a person does: load the public personal-banking homepage and click its
  * "Sign In" link. Scotia then either shows the login form (expired session) or
@@ -39,11 +42,15 @@ import type { Adapter, Credentials, DateRange } from './types'
 const HOME_URL = 'https://www.scotiabank.com/ca/en/personal.html'
 // Where the homepage's desktop "Sign In" link points (the online-banking entry).
 const ONLINE_URL = 'https://www.scotiaonline.scotiabank.com'
+const USERNAME_SELECTOR = '#usernameInput-input'
+const PASSWORD_SELECTOR = '#password-input, input[type="password"]'
 
 async function needsLogin(page: Page): Promise<boolean> {
-  // The username field is only present on the logged-out sign-in screen.
+  // Either field means the logged-out sign-in screen. The username box alone is
+  // not enough: with a remembered card only the password field is shown.
   return page
-    .locator('#usernameInput-input')
+    .locator(`${USERNAME_SELECTOR}, ${PASSWORD_SELECTOR}`)
+    .first()
     .isVisible()
     .catch(() => false)
 }
@@ -63,28 +70,31 @@ async function login(page: Page, creds: Credentials): Promise<void> {
   // secure deep link. Loading the homepage first warms cookies/referer.
   await page.goto(ONLINE_URL, { waitUntil: 'domcontentloaded' }).catch(() => {})
 
-  const username = page.locator('#usernameInput-input')
+  const username = page.locator(USERNAME_SELECTOR)
+  const password = page.locator(PASSWORD_SELECTOR).first()
   try {
-    await username.waitFor({ state: 'visible', timeout: 15_000 })
+    await password.waitFor({ state: 'visible', timeout: 15_000 })
   } catch {
     // No login form appeared → the persistent session is still trusted.
     return
   }
 
-  await username.fill(creds.username)
-  await page.locator('#password-input').fill(creds.password)
-  await page.locator('#signIn').click()
+  // A remembered card hides the username box (masked-number dropdown instead):
+  // then only the password is needed.
+  if (await username.isVisible().catch(() => false)) await username.fill(creds.username)
+  await password.fill(creds.password)
+  await page.locator('#signIn').or(page.getByRole('button', { name: /^sign in$/i })).first().click()
 
-  // Verify the login left the username screen. A rejected login (wrong password
+  // Verify the login left the sign-in screen. A rejected login (wrong password
   // or a bot-score block on automated/headless sessions) keeps the form showing
   // — fail loudly instead of proceeding unauthenticated. A success leaves it for
   // either the accounts page or the device-MFA ("confirm in app") screen, both of
-  // which drop the username field.
+  // which drop the password field.
   try {
-    await username.waitFor({ state: 'hidden', timeout: 20_000 })
+    await password.waitFor({ state: 'hidden', timeout: 20_000 })
   } catch {
     throw new Error(
-      'Login did not complete — the username field is still showing after submitting. Likely ' +
+      'Login did not complete — the password field is still showing after submitting. Likely ' +
         'cause: the stored Keychain password is wrong, or Scotia blocked the automated login ' +
         '(more likely in headless). See the failure screenshot in the logs dir.'
     )
